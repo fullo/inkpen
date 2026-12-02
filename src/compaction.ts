@@ -128,7 +128,15 @@ Do not call tools. Do not repeat the fixed rules saved with save_rule: they are 
  */
 export function inPlaceRequest(lastPayload: Record<string, unknown>, instruction: string, maxTokens = 8192) {
 	const body: Record<string, unknown> = structuredClone(lastPayload);
-	const messages = Array.isArray(body.messages) ? [...(body.messages as unknown[])] : [];
+	// no checkpoint marks in side requests: the main requests already hold them (a mark here is harmless on
+	// Inkwell 0.4 with fullo/inkwell#4, but cost the next main turn its cache on an earlier build of it)
+	const messages = Array.isArray(body.messages)
+		? (body.messages as Record<string, unknown>[]).map((m) => {
+				if (!m || typeof m !== "object" || !("cache_control" in m)) return m;
+				const { cache_control: _, ...rest } = m;
+				return rest;
+			})
+		: [];
 	messages.push({ role: "user", content: instruction });
 	body.messages = messages;
 	body.stream = false;

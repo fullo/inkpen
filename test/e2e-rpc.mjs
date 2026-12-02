@@ -81,7 +81,8 @@ assert.ok(found, "corpus_search result with file:line");
 const btwIdx = reqs.findIndex((r) => r.stream === false && text(r.messages.at(-1).content).includes("A side question"));
 assert.ok(btwIdx > 0, "/btw request sent");
 const btw = reqs[btwIdx];
-assert.deepEqual(btw.messages.slice(0, reqs[btwIdx - 1].messages.length), reqs[btwIdx - 1].messages, "/btw extends the cached request");
+assert.deepEqual(btw.messages.slice(0, reqs[btwIdx - 1].messages.length), reqs[btwIdx - 1].messages.map((m) => { const { cache_control, ...rest } = m; return rest; }), "/btw extends the cached request");
+assert.ok(btw.messages.every((m) => !m.cache_control), "no marks in /btw");
 assert.equal(btw.messages.at(-2).role, "assistant", "/btw sees the last answer");
 assert.ok(!reqs.slice(btwIdx + 1).some((r) => r.messages.some((m) => text(m.content ?? "").includes("qual è la regola"))), "/btw stays out of the conversation");
 
@@ -98,7 +99,8 @@ const summaries = reqs.map((r, i) => [r, i]).filter(([r]) => r.stream === false 
 assert.ok(summaries.length >= 1, "at least one in-place summary");
 for (const [s, i] of summaries) {
 	const prev = reqs[i - 1];
-	assert.deepEqual(s.messages.slice(0, -1), prev.messages, "summary request = previous request + one message");
+	assert.deepEqual(s.messages.slice(0, -1), prev.messages.map((m) => { const { cache_control, ...rest } = m; return rest; }), "summary request = previous request (without marks) + one message");
+	assert.ok(s.messages.every((m) => !m.cache_control), "no marks in side requests");
 	assert.deepEqual(s.tools, prev.tools);
 	assert.equal(s.reasoning_effort, prev.reasoning_effort);
 	assert.match(text(s.messages.at(-1).content), /about to be compacted/);
