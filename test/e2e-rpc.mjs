@@ -22,7 +22,10 @@ const env = { ...process.env, MOCK_PORT: String(port), MOCK_LOG: log, PI_CODING_
 
 const mock = spawn(process.execPath, [join(here, "mock-inkwell.mjs")], { env, stdio: "ignore" });
 await new Promise((r) => setTimeout(r, 500));
-const pi = spawn(join(pkg, "node_modules/.bin/pi"), ["--offline", "--mode", "rpc", "-e", pkg, "--model", "inkwell/inkling-2-mini-precise", "--thinking", "low", "--session-dir", join(work, "sess")], { cwd: join(work, "proj"), env, stdio: ["pipe", "pipe", "inherit"] });
+// run pi's CLI through node: node_modules/.bin/pi is a shell script on Windows
+const piPkg = join(pkg, "node_modules/@earendil-works/pi-coding-agent");
+const piCli = join(piPkg, JSON.parse(readFileSync(join(piPkg, "package.json"), "utf8")).bin.pi);
+const pi = spawn(process.execPath, [piCli, "--offline", "--mode", "rpc", "-e", pkg, "--model", "inkwell/inkling-2-mini-precise", "--thinking", "low", "--session-dir", join(work, "sess")], { cwd: join(work, "proj"), env, stdio: ["pipe", "pipe", "inherit"] });
 
 const waiters = [];
 const events = [];

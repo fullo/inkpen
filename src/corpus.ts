@@ -8,7 +8,7 @@
  */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { extname, join, relative } from "node:path";
+import { extname, join, relative, sep } from "node:path";
 
 const EXT = new Set([".md", ".markdown", ".txt", ".vtt", ".srt", ".html", ".htm", ".rst", ".tex", ".csv"]);
 const SKIP_DIRS = new Set([".git", "node_modules", ".pi", ".claude", "dist", "build", "target"]);
@@ -108,7 +108,7 @@ function build(root: string): Index {
 	const chunks: Chunk[] = [];
 	for (const f of files) {
 		try {
-			chunks.push(...chunkText(relative(root, f), readFileSync(f, "utf8")));
+			chunks.push(...chunkText(relative(root, f).split(sep).join("/"), readFileSync(f, "utf8")));
 		} catch {
 			// unreadable file: skip
 		}
