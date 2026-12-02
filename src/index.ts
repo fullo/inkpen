@@ -19,10 +19,12 @@ import { fileURLToPath } from "node:url";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
+	checkpointsOf,
 	completionText,
 	fileListsSection,
 	inPlaceRequest,
 	insertHead,
+	markHeadEnd,
 	pickHead,
 	type Rule,
 	rulesBlock,
@@ -42,6 +44,7 @@ import {
 	PROVIDER,
 	providerModels,
 	rereadSeconds,
+	supportsCheckpoints,
 } from "./inkwell.ts";
 
 const RULE_ENTRY = "inkpen-rule";
@@ -90,6 +93,9 @@ export default async function inkpen(pi: ExtensionAPI) {
 	let warnedSwitch = false;
 	/** Context size at the last compaction Inkpen started (-1: just compacted, measure at the next turn). */
 	let compactedAt = 0;
+	/** Head marked with cache_control in the last request, and the last head Inkwell confirmed a checkpoint for. */
+	let markedHead: string[] | undefined;
+	let checkpointedHead: string[] | undefined;
 
 	const branch = (ctx: ExtensionContext) => ctx.sessionManager.getBranch() as unknown as Array<Record<string, any>>;
 
@@ -144,11 +150,53 @@ export default async function inkpen(pi: ExtensionAPI) {
 
 	// --- provider payloads -------------------------------------------------------------------------
 
+	/**
+	 * The head the next compaction would keep: the one already kept by an earlier compaction, or else the
+	 * opening that fits in the head budget now. Marking its end lets Inkwell keep a state there.
+	 */
+	const headNow = (ctx: ExtensionContext): string[] => {
+		const kept = (latestCompaction(ctx)?.details as InkpenDetails | undefined)?.inkpen?.headIds;
+		if (kept !== undefined) return kept;
+		const window = ctx.model?.contextWindow ?? 128000;
+		return pickHead(branch(ctx) as any, "", Math.floor(window * HEAD_SHARE), estimateTokens).ids;
+	};
+
+	const headMessages = (ctx: ExtensionContext, ids: string[]) => {
+		const byId = new Map(ctx.sessionManager.getEntries().map((e: any) => [e.id, e]));
+		const head = ids.map((id) => (byId.get(id) as any)?.message).filter(Boolean) as AgentMessage[];
+		return head.length === ids.length ? head : undefined;
+	};
+
 	pi.on("before_provider_request", (event, ctx) => {
-		if (isInkwellModel(ctx.model) && event.payload && typeof event.payload === "object") {
-			lastPayload = structuredClone(event.payload as Record<string, unknown>);
+		if (!isInkwellModel(ctx.model) || !event.payload || typeof event.payload !== "object") return undefined;
+		let payload = event.payload as Record<string, unknown>;
+		markedHead = undefined;
+		// not in delegated sessions: their marks would take Inkwell's few checkpoint slots from the main conversation
+		if (!CHILD && supportsCheckpoints(profile)) {
+			try {
+				const ids = headNow(ctx);
+				const head = ids.length ? headMessages(ctx, ids) : undefined;
+				const marked = head ? markHeadEnd(payload, head as unknown as { role: string }[]) : undefined;
+				if (marked) {
+					payload = marked;
+					markedHead = ids;
+				}
+			} catch {
+				// a stale context (print mode shutting down): send the payload as it is
+			}
 		}
-		return undefined;
+		lastPayload = structuredClone(payload);
+		return payload === event.payload ? undefined : payload;
+	});
+
+	const noteCheckpoints = (usage: unknown) => {
+		const c = checkpointsOf(usage);
+		if (c && c.length > 0 && markedHead) checkpointedHead = markedHead;
+	};
+
+	pi.on("provider_stream_event", (event) => {
+		const usage = (event.data as { usage?: unknown } | undefined)?.usage;
+		if (usage) noteCheckpoints(usage);
 	});
 
 	// --- the verbatim opening goes back in front of the summary ------------------------------------
@@ -170,10 +218,17 @@ export default async function inkpen(pi: ExtensionAPI) {
 		const { preparation, branchEntries, signal, customInstructions } = event;
 		const window = ctx.model?.contextWindow ?? 128000;
 		const prev = latestCompaction(ctx)?.details as InkpenDetails | undefined;
+		// prefer the head Inkwell already holds a checkpoint for, if it still ends before the kept messages
+		const order = new Map((branchEntries as any[]).map((e, k) => [e.id, k]));
+		const keptAt = order.get(preparation.firstKeptEntryId) ?? Infinity;
+		const checkpointed =
+			checkpointedHead?.length && checkpointedHead.every((id) => (order.get(id) ?? Infinity) < keptAt) ? checkpointedHead : undefined;
 		const head =
 			prev?.inkpen?.headIds !== undefined
 				? { ids: prev.inkpen.headIds, tokens: 0 }
-				: pickHead(branchEntries as any, preparation.firstKeptEntryId, Math.floor(window * HEAD_SHARE), estimateTokens);
+				: checkpointed
+					? { ids: checkpointed, tokens: 0 }
+					: pickHead(branchEntries as any, preparation.firstKeptEntryId, Math.floor(window * HEAD_SHARE), estimateTokens);
 		const saved = rules(ctx);
 		const fileOps = preparation.fileOps;
 		const modified = new Set([...fileOps.edited, ...fileOps.written]);
@@ -196,6 +251,7 @@ export default async function inkpen(pi: ExtensionAPI) {
 				});
 				if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 300)}`);
 				const json = await r.json();
+				noteCheckpoints((json as any)?.usage);
 				const text = completionText(json);
 				if (text.length > 0) {
 					const cached = (json as any)?.usage?.prompt_tokens_details?.cached_tokens;
@@ -584,6 +640,7 @@ export default async function inkpen(pi: ExtensionAPI) {
 				if (budget) lines.push(`speed budget: compaction beyond ${fmtTokens(budget)} tokens (INKPEN_MIN_DECODE=${MIN_DECODE} tok/s)`);
 			}
 			const c = latestCompaction(ctx)?.details as InkpenDetails | undefined;
+			if (supportsCheckpoints(profile)) lines.push(`opening checkpoint: ${checkpointedHead ? `confirmed by Inkwell (${checkpointedHead.length} messages)` : "not confirmed yet"}`);
 			if (c?.inkpen) lines.push(`last compaction: ${c.inkpen.method}, ${c.inkpen.headIds.length} opening messages kept, ${c.inkpen.rules} rules`);
 			lines.push(`rules saved: ${rules(ctx).length}`);
 			ctx.ui.notify(lines.filter(Boolean).join("\n"), "info");

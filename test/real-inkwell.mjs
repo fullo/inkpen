@@ -44,9 +44,9 @@ const proxy = createServer(async (req, res) => {
 	const u = usages.at(-1) ?? {};
 	const last = j.messages.at(-1);
 	const lastText = typeof last.content === "string" ? last.content : (last.content ?? []).map((p) => p.text ?? "").join("");
-	const entry = { i: log.length, stream: j.stream !== false, messages: j.messages.length, prompt: u.prompt_tokens, cached: u.prompt_tokens_details?.cached_tokens, out: u.completion_tokens, ttft_ms: ttft, total_ms: Date.now() - t0, last: lastText.slice(0, 60).replace(/\s+/g, " ") };
+	const entry = { i: log.length, stream: j.stream !== false, messages: j.messages.length, prompt: u.prompt_tokens, cached: u.prompt_tokens_details?.cached_tokens, out: u.completion_tokens, ckpt: u.inkwell_checkpoints, marks: j.messages.flatMap((m, k) => (m.cache_control ? [k] : [])), ttft_ms: ttft, total_ms: Date.now() - t0, last: lastText.slice(0, 60).replace(/\s+/g, " ") };
 	log.push(entry);
-	console.error(`[req ${entry.i}] msgs=${entry.messages} prompt=${entry.prompt} cached=${entry.cached} out=${entry.out} ttft=${entry.ttft_ms}ms total=${entry.total_ms}ms stream=${entry.stream} | ${entry.last}`);
+	console.error(`[req ${entry.i}] msgs=${entry.messages} prompt=${entry.prompt} cached=${entry.cached} out=${entry.out} ttft=${entry.ttft_ms}ms total=${entry.total_ms}ms stream=${entry.stream} marks=${JSON.stringify(entry.marks)} ckpt=${JSON.stringify(entry.ckpt)} | ${entry.last}`);
 });
 await new Promise((r) => proxy.listen(0, "127.0.0.1", r));
 const port = proxy.address().port;
@@ -139,7 +139,7 @@ for (const r of log.filter((r) => isBtw(r) || isSummary(r))) {
 	const prev = log[r.i - 1];
 	check((r.cached ?? 0) >= prev.prompt * 0.9, `${isBtw(r) ? "/btw" : "riassunto in loco"} (req ${r.i}): ${pct(r)}, richiesta precedente ${prev.prompt} token`);
 	const next = log[r.i + 1];
-	if (next) check((next.cached ?? 0) > 0, `richiesta dopo (req ${next.i}): ${pct(next)}`);
+	if (next) check((next.cached ?? 0) >= next.prompt * 0.3, `richiesta dopo (req ${next.i}): ${pct(next)}`);
 }
 check(log.some(isBtw), "/btw inviato");
 check(log.some(isSummary), "almeno un riassunto in loco");

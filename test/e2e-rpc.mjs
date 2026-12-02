@@ -109,13 +109,27 @@ assert.ok(!reqs.some((r) => r.messages.some((m) => text(m.content ?? "").include
 // after compaction: [system][head verbatim][summary with the rules]...
 const after = reqs[summaries.at(-1)[1] + 1];
 assert.equal(after.messages[0].content, reqs[0].messages[0].content, "same system prompt");
-assert.deepEqual(after.messages[1], reqs[0].messages[1], "first user message kept verbatim");
+const plain = (m) => { const { cache_control, ...rest } = m; return rest; };
+assert.deepEqual(plain(after.messages[1]), plain(reqs[0].messages[1]), "first user message kept verbatim");
 const sumMsg = after.messages.find((m) => m.role === "user" && text(m.content).includes("compacted into the following summary"));
 assert.ok(sumMsg, "summary message present");
 assert.match(text(sumMsg.content), /Fixed rules[\s\S]*Tono informale/);
 assert.match(text(sumMsg.content), /riassunto del finto Inkwell/);
 const headLen = after.messages.indexOf(sumMsg) - 1;
 assert.deepEqual(after.messages.slice(0, headLen + 1), reqs[summaries.at(-1)[1] - 1].messages.slice(0, headLen + 1), "system + head identical before and after compaction: still cached");
+
+// checkpoints (Inkwell 0.4): one mark, at the end of the head; none in delegated sessions
+const marks = (r) => r.messages.flatMap((m, k) => (m.cache_control ? [k] : []));
+if (process.env.MOCK_CHECKPOINTS === "0") {
+	assert.ok(reqs.every((r) => marks(r).length === 0), "no marks for a server without checkpoints");
+} else {
+	assert.ok(reqs.every((r) => marks(r).length <= 1), "at most one mark per request");
+	assert.deepEqual(marks(after), [headLen], "after compaction the mark closes the head, right before the summary");
+	assert.deepEqual(marks(reqs[summaries.at(-1)[1] - 1]), [headLen], "the same head end was marked before the compaction");
+	const firstSummary = summaries[0][1];
+	assert.ok(reqs.slice(1, firstSummary).some((r) => r.stream !== false && marks(r).length === 1), "head marked before the first compaction");
+	assert.equal(marks(childReq).length, 0, "no marks from the delegated session");
+}
 
 const sessFile = readdirSync(join(work, "sess"), { recursive: true }).find((f) => String(f).endsWith(".jsonl"));
 const entries = readFileSync(join(work, "sess", String(sessFile)), "utf8").trim().split("\n").map((l) => JSON.parse(l));

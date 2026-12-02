@@ -22,6 +22,15 @@ export interface Profile {
 	contexts?: Partial<Record<Mode, number | null>>;
 	models?: Partial<Record<"auto" | Mode, string>>;
 	measured?: Partial<Record<"fast" | "precise" | "ultra_fast", { runs?: Run[] }>> | null;
+	/** Inkwell 0.4+: the state before the last message of each prompt is kept, so side requests do not evict the conversation. */
+	side_branches?: boolean;
+	/** Inkwell 0.4+: checkpoints requested with cache_control (limits and current states). */
+	checkpoints?: Record<string, unknown> | null;
+}
+
+/** Whether the server honours cache_control marks (Inkwell 0.4+). */
+export function supportsCheckpoints(profile: Profile | undefined): boolean {
+	return profile?.side_branches === true || (profile?.checkpoints != null && typeof profile.checkpoints === "object");
 }
 
 export function baseUrl(): string {

@@ -73,7 +73,8 @@ Usalo quando un compito richiede di leggere molto *una volta sola* e contano sol
 ricerche piccole (`corpus_search` costa meno) né per modificare file (la sessione delegata è di sola lettura). Con
 Inkwell ha un costo: la sessione delegata prende il posto della conversazione principale nella cache della GPU, e il
 turno principale successivo la ricarica dalla cache su disco (circa un secondo se c'è un checkpoint, altrimenti una
-rilettura completa).
+rilettura completa). Inkwell 0.4 tiene in memoria fino a quattro stati, quindi un compito delegato breve di solito
+lascia al suo posto quello principale; uno lungo può ancora toglierlo.
 
 ## Installazione
 
@@ -116,9 +117,13 @@ costringe a rileggere tutto. In pratica:
 
 ## Limiti
 
-- Dopo una compattazione l'inizio resta in cache solo se Inkwell ha un checkpoint in quel punto. Inkwell salva i
-  checkpoint ai confini dei messaggi dei prompt lunghi (ad almeno 4.096 token di distanza, gli ultimi otto di ogni
-  prompt), quindi di solito si riusa fino all'ultimo checkpoint dentro l'inizio, non sempre tutto.
+- Con Inkwell 0.4 o successivo, Inkpen marca la fine dell'inizio con `cache_control`: Inkwell tiene lì uno stato
+  ripristinabile e dopo una compattazione il prompt si legge solo da lì in poi. `/btw`, il riassunto in loco e
+  `delegate` non tolgono più dalla memoria la conversazione principale (`side_branches`). `/inkpen` mostra se
+  Inkwell ha confermato il checkpoint.
+- Con le versioni precedenti di Inkwell non ci sono segni: dopo una compattazione l'inizio resta in cache solo se
+  Inkwell ha per caso un checkpoint in quel punto, e il turno principale dopo un `/btw` o un riassunto rilegge
+  tutto il prompt (misurato: circa 25 s con 5-6 mila token).
 - Il riassunto in loco funziona con Inkwell (e con qualunque server compatibile OpenAI). Con altri provider Inkpen
   usa il riassunto di pi, tenendo comunque l'inizio e le regole.
 - Il budget di velocità richiede nel profilo almeno due lunghezze di contesto misurate per la modalità in uso.
