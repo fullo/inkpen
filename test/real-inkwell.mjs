@@ -18,7 +18,7 @@ const upstream = process.env.INKWELL_URL ?? "http://127.0.0.1:8085";
 const model = process.env.INKPEN_TEST_MODEL ?? "inkwell/inkling-2-mini-precise";
 rmSync(work, { recursive: true, force: true });
 for (const d of ["agent", "sess"]) mkdirSync(join(work, d), { recursive: true });
-writeFileSync(join(work, "agent/settings.json"), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: Number(process.env.INKPEN_TEST_KEEP ?? 1500) } }));
+writeFileSync(join(work, "agent/settings.json"), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: Number(process.env.INKPEN_TEST_KEEP ?? 500) } }));
 
 // logging proxy
 const log = [];

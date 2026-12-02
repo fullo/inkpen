@@ -157,8 +157,24 @@ export default async function inkpen(pi: ExtensionAPI) {
 	const headNow = (ctx: ExtensionContext): string[] => {
 		const kept = (latestCompaction(ctx)?.details as InkpenDetails | undefined)?.inkpen?.headIds;
 		if (kept !== undefined) return kept;
+		// it must also end well before the recent messages a compaction keeps, or the compaction would cut it
+		// short and the mark would be wasted
 		const window = ctx.model?.contextWindow ?? 128000;
-		return pickHead(branch(ctx) as any, "", Math.floor(window * HEAD_SHARE), estimateTokens).ids;
+		const entries = branch(ctx);
+		let total = 0;
+		for (const e of entries) if (e.type === "message" && e.message && e.message.role !== "system") total += estimateTokens(e.message);
+		const budget = Math.min(Math.floor(window * HEAD_SHARE), Math.floor(total - 1.5 * keepRecentTokens()));
+		return budget > 0 ? pickHead(entries as any, "", budget, estimateTokens).ids : [];
+	};
+
+	/** pi's compaction.keepRecentTokens (default 20000): what a compaction keeps verbatim at the end. */
+	const keepRecentTokens = (): number => {
+		try {
+			const k = (pi as any).getSettings?.()?.compaction?.keepRecentTokens;
+			return typeof k === "number" && k > 0 ? k : 20000;
+		} catch {
+			return 20000;
+		}
 	};
 
 	const headMessages = (ctx: ExtensionContext, ids: string[]) => {

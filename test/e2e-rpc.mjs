@@ -128,6 +128,9 @@ if (process.env.MOCK_CHECKPOINTS === "0") {
 	assert.deepEqual(marks(reqs[summaries.at(-1)[1] - 1]), [headLen], "the same head end was marked before the compaction");
 	const firstSummary = summaries[0][1];
 	assert.ok(reqs.slice(1, firstSummary).some((r) => r.stream !== false && marks(r).length === 1), "head marked before the first compaction");
+	const afterFirst = reqs[firstSummary + 1];
+	const firstHeadEnd = afterFirst.messages.findIndex((m) => m.role === "user" && text(m.content).includes("compacted into the following summary")) - 1;
+	assert.deepEqual(marks(reqs[firstSummary - 1]), [firstHeadEnd], "the head marked before the first compaction is the head it kept");
 	assert.equal(marks(childReq).length, 0, "no marks from the delegated session");
 }
 
