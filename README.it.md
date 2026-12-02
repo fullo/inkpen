@@ -31,9 +31,53 @@ quando servono, e una compattazione che non butta via la cache.
 | **`save_rule`** | Uno strumento per le decisioni durature (tono, terminologia, fonti, struttura). Le regole si aggiungono in fondo alla conversazione (nessuna perdita di cache) e restano in un blocco fisso in cima a ogni riassunto. `/rules` le elenca. |
 | **`corpus_search`** | Ricerca BM25 in una cartella di file Markdown, di testo e di sottotitoli: restituisce i passaggi con `file:riga`, così il modello legge venti passaggi invece di libri interi. |
 | **`web_fetch`** | Una pagina web in Markdown (solo il contenuto principale, con Readability di Firefox), tagliata se serve alle sezioni che contengono le parole cercate. Nessuna chiamata al modello. |
+| **`/btw`** | Una domanda a lato sulla conversazione. La richiesta è la conversazione in cache più la domanda, quindi Inkwell legge solo la domanda; la risposta si vede ma non entra nella storia. |
+| **`delegate`** | Uno strumento che fa svolgere un compito di lettura a una sessione pi separata e breve (strumenti di sola lettura) e restituisce solo un resoconto compatto con le fonti `file:riga`. |
 | **Contatore** | Nel piè di pagina: modalità, contesto usato, cache dell'ultima richiesta, velocità di generazione a questo contesto, costo di una rilettura completa. `/inkpen` mostra i dettagli. Avvisa prima dei cambi che costringono Inkwell a rileggere tutto (livello di ragionamento, modalità). |
 
+## `/btw` e `delegate`: quando usarli
+
+Tutti e due tengono piccola la conversazione principale, in modi opposti. `/btw` *vede* tutta la conversazione e non
+ci aggiunge niente; `delegate` non ne vede *niente*, legge molto e aggiunge solo un breve resoconto.
+
+### `/btw`
+
+Stai rivedendo il capitolo 6 di *KPI the Right Way* in una sessione già a 120K token, e non ricordi più se la regola
+3-5-10 l'avete fissata prima o dopo la discussione sulla North Star.
+`/btw dove abbiamo fissato la regola 3-5-10, e perché?` risponde in pochi secondi, perché Inkwell riusa tutta la
+conversazione in cache e legge solo la domanda. Fatta come messaggio normale, la domanda e la risposta resterebbero
+nel contesto per tutta la sessione e finirebbero in ogni riassunto.
+
+A metà di una lunga riscrittura vuoi controllare lo stato del lavoro senza deviare il modello:
+`/btw quanti esempi di Karma Inc. abbiamo usato finora, e in quali capitoli?` Dopo, il modello continua il suo
+compito esattamente come prima.
+
+Usalo per domande su ciò che è *già* nella conversazione: orientarsi, ricordare, verificare al volo. Non chiama
+strumenti, quindi non può leggere materiale nuovo. Inkwell serve una richiesta alla volta, quindi un `/btw` fatto
+mentre il modello sta generando aspetta la fine del turno.
+
+### `delegate`
+
+Per il capitolo 12 al modello servono i punti chiave delle due registrazioni del workshop in `fonti/` (due
+trascrizioni, decine di migliaia di token). Lette nella sessione principale, rallenterebbero ogni token successivo e
+resterebbero lì fino alla compattazione seguente. Con `delegate("Leggi fonti/*.vtt ed elenca i 10 punti che i
+partecipanti hanno trovato più difficili, con file:riga")` le legge una sessione separata, che restituisce una pagina
+di risultati; la sessione principale legge solo quella pagina e le righe che decide di citare.
+
+Dopo un giro di correzioni annotate in `stato-libro.md`, vuoi sapere se il glossario è ancora allineato ai capitoli.
+`delegate("Confronta appendice-a-glossario-completo.md con i capitoli 1-12: elenca ogni termine definito in modo
+diverso, con file:riga per entrambi")` passa tutti i capitoli; la sessione principale riceve l'elenco delle
+differenze e fa lei le modifiche.
+
+Usalo quando un compito richiede di leggere molto *una volta sola* e contano solo le conclusioni. Non usarlo per
+ricerche piccole (`corpus_search` costa meno) né per modificare file (la sessione delegata è di sola lettura). Con
+Inkwell ha un costo: la sessione delegata prende il posto della conversazione principale nella cache della GPU, e il
+turno principale successivo la ricarica dalla cache su disco (circa un secondo se c'è un checkpoint, altrimenti una
+rilettura completa).
+
 ## Installazione
+
+Serve pi 0.85 o successivo (pacchetto `@earendil-works/pi-coding-agent`); provato con 0.85.0 e 1.7.0.
 
 ```bash
 pi install git:github.com/fullo/inkpen
@@ -42,6 +86,9 @@ pi --model inkwell/inkling-2-mini-precise --thinking low
 
 oppure da una copia locale: `pi install /percorso/di/inkpen` (poi `npm install` in quella cartella).
 Se avevi aggiunto la voce `inkwell` in `~/.pi/agent/models.json`, toglila: il provider lo registra Inkpen.
+pi 1.x ignora il `.pi/settings.json` di un progetto finché non dichiari il progetto fidato: metti le impostazioni di
+compattazione in `~/.pi/agent/settings.json`. Inkpen spegne il cache warming di pi per Inkwell (la sua cache non
+scade, e le richieste di riscaldamento terrebbero solo occupata la GPU).
 
 | variabile | default | |
 |---|---|---|
@@ -75,6 +122,8 @@ costringe a rileggere tutto. In pratica:
 - Il riassunto in loco funziona con Inkwell (e con qualunque server compatibile OpenAI). Con altri provider Inkpen
   usa il riassunto di pi, tenendo comunque l'inizio e le regole.
 - Il budget di velocità richiede nel profilo almeno due lunghezze di contesto misurate per la modalità in uso.
+- `/btw` richiede almeno una risposta di Inkwell nel processo pi in corso (riusa esattamente quella richiesta).
+- `delegate` esegue un compito alla volta e la sua sessione è di sola lettura.
 - I nomi degli strumenti e i messaggi sono in inglese, come quelli di pi.
 
 ## Sviluppo

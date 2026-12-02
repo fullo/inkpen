@@ -15,7 +15,9 @@
  *  3. puts the rules saved with save_rule at the top of the summary, in a fixed block.
  */
 
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { ContextEvent } from "@earendil-works/pi-coding-agent";
+
+type AgentMessage = ContextEvent["messages"][number];
 
 export interface HeadPick {
 	ids: string[];
@@ -58,6 +60,7 @@ export function pickHead(
 		if (SILENT.has(e.type)) continue;
 		if (e.type !== "message" || !e.message) break; // custom messages end the head
 		const m = e.message as AgentMessage & { role: string; content?: unknown };
+		if ((m.role as string) === "system") continue; // pi 1.x stores the system prompt as a message: it is not part of the head
 		if (m.role === "user" || m.role === "assistant") mark();
 		const t = estimate(m);
 		if (tokens + t > budget) return finish(entries, best);

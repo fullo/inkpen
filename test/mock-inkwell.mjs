@@ -44,9 +44,12 @@ createServer((req, res) => {
 		const usage = { prompt_tokens: promptTokens, completion_tokens: 20, total_tokens: promptTokens + 20, prompt_tokens_details: { cached_tokens: cached } };
 
 		if (!body.stream) {
-			const content = text(last.content).includes("conversation is about to be compacted")
+			const q = text(last.content);
+			const content = q.includes("conversation is about to be compacted")
 				? "## Goal\nScrivere il corso (riassunto del finto Inkwell)\n## Next Steps\n1. continuare"
-				: "risposta";
+				: q.includes("A side question from the user")
+					? "risposta btw dal finto Inkwell"
+					: "risposta";
 			return res.end(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }], usage }));
 		}
 		res.setHeader("content-type", "text/event-stream");
@@ -58,6 +61,7 @@ createServer((req, res) => {
 		};
 		if (last.role === "user" && u.startsWith("RULE:")) tool("save_rule", { rule: u.slice(5).trim() });
 		else if (last.role === "user" && u.startsWith("FETCH:")) tool("web_fetch", { url: u.slice(6).trim() });
+		else if (last.role === "user" && u.startsWith("DELEGATE:")) tool("delegate", { task: u.slice(9).trim() });
 		else if (last.role === "user" && u.startsWith("SEARCH:")) tool("corpus_search", { query: u.slice(7).trim() });
 		else {
 			send({ role: "assistant", content: `ok. ${"riempitivo ".repeat(Number(process.env.MOCK_FILL ?? 150))}` });

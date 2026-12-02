@@ -11,7 +11,10 @@ const pkg = join(here, "..");
 const work = process.argv[2] ?? "/tmp/inkpen-e2e";
 rmSync(work, { recursive: true, force: true });
 for (const d of ["agent", "proj/.pi", "proj/libri", "sess"]) mkdirSync(join(work, d), { recursive: true });
-writeFileSync(join(work, "proj/.pi/settings.json"), JSON.stringify({ compaction: { enabled: true, reserveTokens: 1000, keepRecentTokens: 600 } }));
+// global settings: recent pi versions ignore project settings until the project is trusted
+const settings = JSON.stringify({ compaction: { enabled: true, reserveTokens: 1000, keepRecentTokens: 600 } });
+writeFileSync(join(work, "proj/.pi/settings.json"), settings);
+writeFileSync(join(work, "agent/settings.json"), settings);
 writeFileSync(join(work, "proj/libri/kpi.md"), "# Goodhart\nQuando una misura diventa un obiettivo smette di essere una buona misura.\n");
 const log = join(work, "requests.jsonl");
 const port = 18000 + Math.floor(Math.random() * 1000);
@@ -51,6 +54,9 @@ try {
 	await turn(`RULE: Tono informale, dare del tu al lettore`);
 	await turn(`FETCH: http://127.0.0.1:${port}/page`);
 	await turn(`SEARCH: misura obiettivo Goodhart`);
+	send({ type: "prompt", message: "/btw qual è la regola sul tono?" });
+	await new Promise((r) => setTimeout(r, 1500));
+	await turn(`DELEGATE: SEARCH: Goodhart misura`);
 	for (let i = 1; i <= 9; i++) await turn(`scrivi il capitolo ${i}`);
 } finally {
 	pi.kill();
@@ -68,8 +74,24 @@ assert.doesNotMatch(text(fetched.content), /tracking\(\)|menu menu|<p>/, "no HTM
 const found = reqs.flatMap((r) => r.messages).find((m) => m.role === "tool" && text(m.content).includes("libri/kpi.md:1"));
 assert.ok(found, "corpus_search result with file:line");
 
+// /btw: one non-streaming request = previous request (+ last answer) + the question; never in later requests
+const btwIdx = reqs.findIndex((r) => r.stream === false && text(r.messages.at(-1).content).includes("A side question"));
+assert.ok(btwIdx > 0, "/btw request sent");
+const btw = reqs[btwIdx];
+assert.deepEqual(btw.messages.slice(0, reqs[btwIdx - 1].messages.length), reqs[btwIdx - 1].messages, "/btw extends the cached request");
+assert.equal(btw.messages.at(-2).role, "assistant", "/btw sees the last answer");
+assert.ok(!reqs.slice(btwIdx + 1).some((r) => r.messages.some((m) => text(m.content ?? "").includes("qual è la regola"))), "/btw stays out of the conversation");
+
+// delegate: a child pi ran the task; only its report came back
+const delegated = reqs.flatMap((r) => r.messages).find((m) => m.role === "tool" && text(m.content).startsWith("ok."));
+const childReq = reqs.find((r) => r.messages.some((m) => m.role === "user" && text(m.content) === "SEARCH: Goodhart misura"));
+assert.ok(childReq, "child session sent its own request");
+assert.ok(!childReq.tools.some((t) => t.function.name === "delegate"), "no nested delegate");
+assert.ok(childReq.tools.every((t) => !["bash", "edit", "write"].includes(t.function.name)), "child is read-only");
+assert.ok(delegated, "delegate report returned as a tool result");
+
 // in-place summaries: non-streaming requests that extend the previous request
-const summaries = reqs.map((r, i) => [r, i]).filter(([r]) => r.stream === false);
+const summaries = reqs.map((r, i) => [r, i]).filter(([r]) => r.stream === false && text(r.messages.at(-1).content).includes("about to be compacted"));
 assert.ok(summaries.length >= 1, "at least one in-place summary");
 for (const [s, i] of summaries) {
 	const prev = reqs[i - 1];

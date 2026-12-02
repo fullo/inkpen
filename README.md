@@ -31,9 +31,52 @@ compaction that does not throw the cache away.
 | **`save_rule`** | A tool for lasting decisions (tone, terminology, sources, structure). Rules are appended to the conversation (no cache loss) and kept in a fixed block at the top of every summary. `/rules` lists them. |
 | **`corpus_search`** | BM25 search over a folder of Markdown, text and subtitle files: returns passages with `file:line`, so the model reads twenty passages instead of whole books. |
 | **`web_fetch`** | A web page as Markdown (main content only, via Firefox's Readability), optionally cut to the sections matching a query. No model call. |
+| **`/btw`** | A side question about the conversation. The request is the cached conversation plus the question, so Inkwell reads only the question; the answer is shown but never added to the history. |
+| **`delegate`** | A tool that runs a reading task in a separate, short-lived pi session (read-only tools) and returns only a compact report with `file:line` sources. |
 | **Meter** | Footer: mode, context used, cache hits of the last request, generation speed at this context, cost of a full re-read. `/inkpen` shows the details. Warns before changes that make Inkwell read everything again (thinking level, mode). |
 
+## `/btw` and `delegate`: when to use them
+
+Both keep the main conversation small, in opposite ways. `/btw` *sees* the whole conversation and adds nothing to it;
+`delegate` sees *none* of it, reads a lot, and adds only a short report.
+
+### `/btw`
+
+You are revising chapter 6 of *KPI the Right Way* in a session that is already at 120K tokens, and you no longer
+remember whether the 3-5-10 rule was settled before or after the North Star discussion.
+`/btw where did we settle the 3-5-10 rule, and why?` answers in a few seconds, because Inkwell reuses the whole
+cached conversation and reads only the question. Asked as a normal message, the question and its answer would stay
+in the context for the rest of the session and end up in every summary.
+
+Halfway through a long rewrite you want to check the state of things without steering the model:
+`/btw how many Karma Inc. examples have we used so far, and in which chapters?` The model keeps working on its task
+afterwards exactly as before.
+
+Use it for questions about what is *already* in the conversation: orientation, reminders, quick checks. It calls no
+tools, so it cannot read new material. Inkwell serves one request at a time, so a `/btw` asked while the model is
+generating waits for the end of the turn.
+
+### `delegate`
+
+For chapter 12 the model needs the key points of the two workshop recordings in `fonti/` (two transcripts, tens of
+thousands of tokens). Read in the main session, they would slow down every following token and stay there until the
+next compaction. With `delegate("Read fonti/*.vtt and list the 10 points the participants found hardest, with
+file:line")` a separate session reads them and returns a page of findings; the main session reads only that page and
+the lines it decides to quote.
+
+After a round of fixes logged in `stato-libro.md`, you want to know whether the glossary still matches the chapters.
+`delegate("Compare appendice-a-glossario-completo.md with chapters 1-12: list every term defined differently, with
+file:line for both")` goes through all the chapters; the main session gets the list of mismatches and makes the edits
+itself.
+
+Use it when a task means reading a lot *once* and only the conclusions matter. Do not use it for small lookups
+(`corpus_search` is cheaper) or for edits (the delegated session is read-only). It has a cost on Inkwell: the
+delegated session replaces the main conversation in the GPU cache, and the next main turn reloads it from the disk
+cache (about a second when a checkpoint exists, a full re-read otherwise).
+
 ## Install
+
+Requires pi 0.85 or later (package `@earendil-works/pi-coding-agent`); tested with 0.85.0 and 1.7.0.
 
 ```bash
 pi install git:github.com/fullo/inkpen
@@ -42,6 +85,9 @@ pi --model inkwell/inkling-2-mini-precise --thinking low
 
 or, from a local copy: `pi install /path/to/inkpen` (then `npm install` in that folder).
 Remove the `inkwell` entry from `~/.pi/agent/models.json` if you added one: Inkpen registers the provider itself.
+pi 1.x ignores a project's `.pi/settings.json` until you trust the project: put compaction settings in
+`~/.pi/agent/settings.json`. Inkpen turns off pi's cache warming for Inkwell (its cache does not expire, and the
+warming requests would only keep the GPU busy).
 
 | variable | default | |
 |---|---|---|
@@ -73,6 +119,8 @@ prompt makes it read everything again. In practice:
 - The in-place summary works on Inkwell (and on any OpenAI-compatible server). With other providers Inkpen uses
   pi's summary, still keeping the opening and the rules.
 - The speed budget needs at least two measured context lengths in the profile for the mode in use.
+- `/btw` needs at least one answer from Inkwell in the current pi process (it reuses that exact request).
+- `delegate` runs one task at a time and its session is read-only.
 - Tool names and messages are in English, like pi's.
 
 ## Development

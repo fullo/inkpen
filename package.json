@@ -1,7 +1,7 @@
 {
   "name": "inkpen",
-  "version": "0.1.0",
-  "description": "pi extension for Inkwell: cache-preserving compaction, saved rules, clean web pages, a context meter",
+  "version": "0.2.0",
+  "description": "pi extension for Inkwell: cache-preserving compaction, speed budget, /btw, delegate, saved rules, corpus search, clean web pages",
   "type": "module",
   "license": "MIT",
   "keywords": [
@@ -26,13 +26,13 @@
     "turndown": "^7.2.1"
   },
   "peerDependencies": {
-    "@mariozechner/pi-coding-agent": "*",
+    "@earendil-works/pi-coding-agent": "*",
     "typebox": "*"
   },
   "devDependencies": {
-    "@mariozechner/pi-coding-agent": "0.73.1",
     "@types/node": "^22.0.0",
     "@types/turndown": "^5.0.5",
-    "typescript": "^5.9.0"
+    "typescript": "^5.9.0",
+    "@earendil-works/pi-coding-agent": "1.7.0"
   }
 }

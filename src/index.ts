@@ -9,10 +9,14 @@
  *  - a footer meter: context used, cache hits, what a full re-read would cost on this machine.
  */
 
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
-import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
-import { compact, estimateTokens } from "@mariozechner/pi-coding-agent";
-import { resolve } from "node:path";
+import type { ContextEvent } from "@earendil-works/pi-coding-agent";
+
+type AgentMessage = ContextEvent["messages"][number];
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { compact, estimateTokens } from "@earendil-works/pi-coding-agent";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
 	completionText,
@@ -26,6 +30,7 @@ import {
 } from "./compaction.ts";
 import { search } from "./corpus.ts";
 import { fetchPage } from "./fetch.ts";
+import { assistantAsOpenAI, BTW_INSTRUCTION, runDelegate } from "./side.ts";
 import { decodeAt, decodeLine, tokensForSpeed } from "./speed.ts";
 import {
 	baseUrl,
@@ -48,6 +53,9 @@ const HEAD_SHARE = Number(process.env.INKPEN_HEAD_SHARE ?? "0.25");
  * this. 0 turns it off (pi then compacts only near the context window).
  */
 const MIN_DECODE = Number(process.env.INKPEN_MIN_DECODE ?? "25");
+/** Set in the pi processes started by delegate: no nested delegation, no speed budget. */
+const CHILD = process.env.INKPEN_CHILD === "1";
+const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 interface InkpenDetails {
 	inkpen?: { headIds: string[]; method: "in-place" | "pi"; rules: number };
@@ -220,7 +228,7 @@ export default async function inkpen(pi: ExtensionAPI) {
 		);
 		const prep = { ...preparation, messagesToSummarize: preparation.messagesToSummarize.filter((m) => !headMsgs.has(m)) };
 		try {
-			const res = await compact(prep, ctx.model, auth.apiKey ?? "", auth.headers, customInstructions, signal);
+			const res = await compact(prep, ctx.model, auth.apiKey ?? "", auth.headers as Record<string, string> | undefined, customInstructions, signal);
 			details.inkpen!.method = "pi";
 			return {
 				compaction: {
@@ -338,6 +346,117 @@ export default async function inkpen(pi: ExtensionAPI) {
 		},
 	});
 
+	// --- side work: /btw and delegate -------------------------------------------------------------
+
+	const BTW_ENTRY = "inkpen-btw";
+	/** Inkwell runs one request at a time: side work waits for its turn instead of piling up. */
+	let sideQueue: Promise<unknown> = Promise.resolve();
+	const exclusive = <T>(f: () => Promise<T>): Promise<T> => {
+		const run = sideQueue.then(f, f);
+		sideQueue = run.catch(() => undefined);
+		return run;
+	};
+
+	try {
+		pi.registerEntryRenderer<{ question: string; answer: string }>(BTW_ENTRY, (entry, _o, theme) => {
+			const d = entry.data;
+			if (!d) return undefined;
+			const box = new Box(1, 1, (t: string) => theme.bg("customMessageBg", t));
+			box.addChild(new Text(`${theme.fg("accent", "btw")} ${theme.fg("dim", d.question)}`, 0, 0));
+			box.addChild(new Text(d.answer, 0, 0));
+			return box;
+		});
+	} catch {
+		// older pi without entry renderers: /btw still answers through a notification
+	}
+
+	pi.registerCommand("btw", {
+		description: "Inkpen: ask a side question about the conversation; the answer is not added to it (uses Inkwell's cache)",
+		handler: async (args, ctx) => {
+			const question = args.trim();
+			if (!question) return ctx.ui.notify("Usage: /btw <question>", "info");
+			if (!isInkwellModel(ctx.model) || !lastPayload) {
+				return ctx.ui.notify("/btw needs a conversation already sent to Inkwell in this pi process (ask after the first answer).", "warning");
+			}
+			await ctx.waitForIdle();
+			const b = branch(ctx);
+			const lastMsg = [...b].reverse().find((e) => e.type === "message")?.message;
+			const base = structuredClone(lastPayload);
+			const tail = assistantAsOpenAI(lastMsg);
+			if (tail) base.messages = [...((base.messages as unknown[]) ?? []), tail];
+			const body = inPlaceRequest(base, BTW_INSTRUCTION(question), 2048);
+			ctx.ui.setStatus("inkpen-btw", "btw: thinking…");
+			try {
+				const t0 = Date.now();
+				const r = await exclusive(() =>
+					fetch(`${baseUrl()}/v1/chat/completions`, {
+						method: "POST",
+						headers: { "Content-Type": "application/json", Authorization: "Bearer inkwell" },
+						body: JSON.stringify(body),
+					}),
+				);
+				if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 300)}`);
+				const json: any = await r.json();
+				const answer = completionText(json) || "(empty answer)";
+				const cached = json?.usage?.prompt_tokens_details?.cached_tokens;
+				pi.appendEntry(BTW_ENTRY, { question, answer, at: Date.now(), cached, seconds: (Date.now() - t0) / 1000 });
+				if (!ctx.hasUI) return;
+				ctx.ui.notify(`btw: ${answer}`, "info");
+			} catch (e) {
+				ctx.ui.notify(`/btw failed: ${(e as Error).message}`, "error");
+			} finally {
+				ctx.ui.setStatus("inkpen-btw", undefined);
+			}
+		},
+	});
+
+	if (!CHILD) {
+		pi.registerTool({
+			name: "delegate",
+			label: "Delegate",
+			description:
+				"Run a reading or research task in a separate, short-lived session (read-only tools: read, grep, find, ls, corpus_search, web_fetch) and get back only a compact report with file:line sources. Use it when the task needs reading a lot of material whose details you will not need afterwards: the material stays out of this conversation, which keeps it small and fast.",
+			promptSnippet: "Have a separate session read a lot of material and return only a compact report",
+			promptGuidelines: [
+				"Use delegate for tasks that need reading much material once (several chapters, transcripts, long web pages) when only the conclusions matter here; give it a self-contained task with paths and what to report. Do not use delegate for small lookups (use corpus_search) or for work that must edit files.",
+			],
+			parameters: Type.Object({
+				task: Type.String({ description: "Self-contained task: what to read (paths, URLs), what to find, what to report" }),
+			}),
+			async execute(_id, params, signal, onUpdate, ctx) {
+				if (!ctx.model) throw new Error("no model selected");
+				const r = await exclusive(() =>
+					runDelegate({
+						task: params.task,
+						cwd: ctx.cwd,
+						model: `${ctx.model!.provider}/${ctx.model!.id}`,
+						thinking: pi.getThinkingLevel(),
+						extensionPath: PACKAGE_DIR,
+						tools: ["read", "grep", "find", "ls", "corpus_search", "web_fetch"],
+						signal,
+						onProgress: (s) => onUpdate?.({ content: [{ type: "text", text: `delegate: ${s}` }], details: {} }),
+					}),
+				);
+				if (!r.text) throw new Error(`the delegated session produced no answer (exit ${r.exitCode}): ${r.stderr.slice(-500)}`);
+				const report = r.text.length > 12000 ? `${r.text.slice(0, 12000)}\n[report cut at 12000 characters]` : r.text;
+				return {
+					content: [{ type: "text", text: report }],
+					details: { turns: r.turns, contextTokens: r.inputTokens },
+				};
+			},
+		});
+	}
+
+	// pi 1.x re-sends the last request to keep a provider's cache alive; Inkwell's cache does not expire, so it
+	// would only keep the GPU busy
+	try {
+		(pi.on as (e: string, h: (e: unknown, ctx: ExtensionContext) => unknown) => void)("cache_warming_decision", (_e, ctx) =>
+			isInkwellModel(ctx.model) ? { action: "stop" } : undefined,
+		);
+	} catch {
+		// older pi: no cache warming
+	}
+
 	// --- meter and warnings -------------------------------------------------------------------------
 
 	pi.on("session_start", async (_e, ctx) => {
@@ -369,7 +488,7 @@ export default async function inkpen(pi: ExtensionAPI) {
 		const budget = speedBudget(ctx);
 		const window = ctx.model?.contextWindow ?? Infinity;
 		if (compactedAt === -1 && tokens) compactedAt = tokens;
-		if (tokens && budget && budget < window - 16384 && tokens > budget && budget > 48000) {
+		if (!CHILD && tokens && budget && budget < window - 16384 && tokens > budget && budget > 48000) {
 			// after a compaction the context is head + summary + recent turns; compact again only once it has grown
 			if (compactedAt === 0 || tokens > compactedAt + budget * 0.2) {
 				compactedAt = tokens;
