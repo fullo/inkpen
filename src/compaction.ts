@@ -128,7 +128,15 @@ Do not call tools. Do not repeat the fixed rules saved with save_rule: they are 
  */
 export function inPlaceRequest(lastPayload: Record<string, unknown>, instruction: string, maxTokens = 8192) {
 	const body: Record<string, unknown> = structuredClone(lastPayload);
-	const messages = Array.isArray(body.messages) ? [...(body.messages as unknown[])] : [];
+	// no checkpoint marks in side requests: the main requests already hold them (a mark here is harmless on
+	// Inkwell 0.4 with fullo/inkwell#4, but cost the next main turn its cache on an earlier build of it)
+	const messages = Array.isArray(body.messages)
+		? (body.messages as Record<string, unknown>[]).map((m) => {
+				if (!m || typeof m !== "object" || !("cache_control" in m)) return m;
+				const { cache_control: _, ...rest } = m;
+				return rest;
+			})
+		: [];
 	messages.push({ role: "user", content: instruction });
 	body.messages = messages;
 	body.stream = false;
@@ -152,4 +160,36 @@ export function fileListsSection(readFiles: string[], modifiedFiles: string[]): 
 	if (readFiles.length) out.push(`<read-files>\n${readFiles.join("\n")}\n</read-files>`);
 	if (modifiedFiles.length) out.push(`<modified-files>\n${modifiedFiles.join("\n")}\n</modified-files>`);
 	return out.length ? `\n\n${out.join("\n\n")}` : "";
+}
+
+const PAYLOAD_ROLE: Record<string, string> = { user: "user", assistant: "assistant", toolResult: "tool" };
+
+/**
+ * Ask Inkwell for a checkpoint at the end of the head: `cache_control` on the payload message that closes the
+ * first `head.length` messages after the system prompt. With a restorable state there, the prompt after a
+ * compaction ([system][head][summary]...) is read from the head on, not from the start. Returns undefined
+ * when the payload does not line up with the head (then nothing is marked).
+ */
+export function markHeadEnd(
+	payload: Record<string, unknown>,
+	head: { role: string }[],
+): Record<string, unknown> | undefined {
+	const messages = payload.messages;
+	if (!Array.isArray(messages) || head.length === 0) return undefined;
+	let sys = 0;
+	while (sys < messages.length && ["system", "developer"].includes((messages[sys] as { role?: string })?.role ?? "")) sys++;
+	const i = sys + head.length - 1;
+	const last = head[head.length - 1].role;
+	// the head must be followed by something, and the message at i must be the head's last one
+	if (i + 1 >= messages.length || (messages[i] as { role?: string })?.role !== PAYLOAD_ROLE[last]) return undefined;
+	if (head.some((m, k) => (messages[sys + k] as { role?: string })?.role !== PAYLOAD_ROLE[m.role])) return undefined;
+	const out = [...messages];
+	out[i] = { ...(messages[i] as object), cache_control: { type: "ephemeral" } };
+	return { ...payload, messages: out };
+}
+
+/** Token positions of the restorable checkpoints Inkwell reports for the marks of a request. */
+export function checkpointsOf(usage: unknown): number[] | undefined {
+	const c = (usage as { inkwell_checkpoints?: unknown } | undefined)?.inkwell_checkpoints;
+	return Array.isArray(c) ? c.filter((x): x is number => typeof x === "number") : undefined;
 }
