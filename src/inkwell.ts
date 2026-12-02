@@ -1,0 +1,104 @@
+/**
+ * Talking to Inkwell: its live profile (/v1/inkwell/profile) and the provider pi uses to reach it.
+ */
+
+export const PROVIDER = "inkwell";
+
+export type Mode = "precise" | "fast" | "ultra_fast";
+
+export interface Run {
+	ctx: number;
+	kv: string;
+	prefill: number;
+	decode: number;
+}
+
+/** The parts of GET /v1/inkwell/profile that Inkpen reads. Every field may be missing on older servers. */
+export interface Profile {
+	policy?: string;
+	current_mode?: Mode | null;
+	cached_tokens?: number;
+	kv?: string;
+	contexts?: Partial<Record<Mode, number | null>>;
+	models?: Partial<Record<"auto" | Mode, string>>;
+	measured?: Partial<Record<"fast" | "precise" | "ultra_fast", { runs?: Run[] }>> | null;
+}
+
+export function baseUrl(): string {
+	return (process.env.INKWELL_URL ?? "http://127.0.0.1:8085").replace(/\/+$/, "").replace(/\/v1$/, "");
+}
+
+export async function fetchProfile(url = baseUrl(), timeoutMs = 1500): Promise<Profile | undefined> {
+	try {
+		const r = await fetch(`${url}/v1/inkwell/profile`, { signal: AbortSignal.timeout(timeoutMs) });
+		if (!r.ok) return undefined;
+		return (await r.json()) as Profile;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Prefill rate (tokens/s) measured on this machine for a mode, at the run whose context is closest to `tokens`
+ * and, when possible, with the same KV format the server uses. Undefined when the profile has no measures.
+ */
+export function prefillRate(p: Profile | undefined, mode: Mode, tokens: number): number | undefined {
+	const runs = p?.measured?.[mode]?.runs;
+	if (!runs?.length) return undefined;
+	const sameKv = runs.filter((r) => r.kv === p?.kv);
+	const pool = sameKv.length ? sameKv : runs;
+	let best = pool[0];
+	for (const r of pool) if (Math.abs(r.ctx - tokens) < Math.abs(best.ctx - tokens)) best = r;
+	return best.prefill;
+}
+
+/** Seconds Inkwell needs to read `tokens` tokens again from scratch, or undefined without measures. */
+export function rereadSeconds(p: Profile | undefined, mode: Mode, tokens: number): number | undefined {
+	const rate = prefillRate(p, mode, tokens);
+	return rate ? tokens / rate : undefined;
+}
+
+/** The mode a model id asks for, following Inkwell's own rule (server.rs, Models::choose). */
+export function modeOfModelId(id: string): Mode | "auto" {
+	const n = id.toLowerCase();
+	if (n.includes("ultra")) return "ultra_fast";
+	if (n.includes("precis")) return "precise";
+	if (n.includes("fast") || n.includes("veloc")) return "fast";
+	return "auto";
+}
+
+const DEFAULT_CTX = 204800;
+
+/**
+ * Models for pi's provider registry. Each forced mode gets the context the server really has for it, so pi
+ * compacts before Inkwell would have to change weights (the automatic model moves from the precise weights
+ * to the fast ones once the conversation outgrows contexts.precise).
+ */
+export function providerModels(p: Profile | undefined) {
+	const ctx = p?.contexts ?? {};
+	const longest = Math.max(ctx.fast ?? 0, ctx.precise ?? 0, ctx.ultra_fast ?? 0) || DEFAULT_CTX;
+	const names = p?.models ?? {};
+	const entry = (id: string, name: string, contextWindow: number) => ({
+		id,
+		name,
+		reasoning: true,
+		input: ["text"] as ("text" | "image")[],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow,
+		maxTokens: 16384,
+		compat: { supportsDeveloperRole: false, maxTokensField: "max_tokens" as const, supportsStore: false },
+	});
+	const models = [];
+	if (ctx.precise !== null) models.push(entry(names.precise ?? "inkling-2-mini-precise", "Inkling 2 Mini, precise (Inkwell)", ctx.precise ?? 65536));
+	if (ctx.fast !== null) models.push(entry(names.fast ?? "inkling-2-mini-fast", "Inkling 2 Mini, fast (Inkwell)", ctx.fast ?? DEFAULT_CTX));
+	if (ctx.ultra_fast) models.push(entry(names.ultra_fast ?? "inkling-2-mini-ultra-fast", "Inkling 2 Mini, ultra fast (Inkwell)", ctx.ultra_fast));
+	models.push(entry(names.auto ?? "inkling-2-mini", "Inkling 2 Mini, automatic (Inkwell)", longest));
+	return models;
+}
+
+export function isInkwellModel(model: { provider?: string; baseUrl?: string } | undefined): boolean {
+	if (!model) return false;
+	if (model.provider === PROVIDER) return true;
+	const b = (model.baseUrl ?? "").replace(/\/+$/, "").replace(/\/v1$/, "");
+	return b === baseUrl();
+}

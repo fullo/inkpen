@@ -1,0 +1,152 @@
+/**
+ * Compaction that keeps Inkwell's prefix cache.
+ *
+ * pi's own compaction serializes the old messages into a new prompt and asks the model for a summary, then
+ * continues with [system][summary][recent messages]. On a local engine with a prefix cache that costs twice:
+ * the summary request shares nothing with the cached conversation (a full re-read of the old part), and the
+ * opening of the conversation (the task, the books or documents read first) is lost.
+ *
+ * Inkpen instead
+ *  1. asks for the summary as one more turn of the conversation itself: the request is the exact payload of
+ *     the last model call plus one user message, so Inkwell reuses the whole cached prefix and only reads
+ *     the instruction;
+ *  2. keeps the opening of the conversation ("head") verbatim, so after compaction the context starts
+ *     [system][head][summary][recent] and the cached [system][head] is still valid;
+ *  3. puts the rules saved with save_rule at the top of the summary, in a fixed block.
+ */
+
+import type { AgentMessage } from "@mariozechner/pi-agent-core";
+
+export interface HeadPick {
+	ids: string[];
+	tokens: number;
+}
+
+interface EntryLike {
+	id: string;
+	type: string;
+	message?: AgentMessage;
+}
+
+/** Entry types that carry no message: they can sit inside the head without breaking it. */
+const SILENT = new Set(["model_change", "thinking_level_change", "label", "session_info", "custom"]);
+
+/**
+ * The opening messages to keep verbatim: whole messages from the start of the branch, at most `budget`
+ * tokens, ending right before an assistant or user message (never between a tool call and its result),
+ * and never reaching `firstKeptEntryId` or an earlier compaction.
+ */
+export function pickHead(
+	entries: EntryLike[],
+	firstKeptEntryId: string,
+	budget: number,
+	estimate: (m: AgentMessage) => number,
+): HeadPick {
+	const ids: string[] = [];
+	const roles: string[] = [];
+	let tokens = 0;
+	let best: HeadPick = { ids: [], tokens: 0 };
+	let openCalls = 0;
+	// the head may end here if every tool call has its result and it does not end on an unanswered user message
+	const mark = () => {
+		if (ids.length > 0 && openCalls === 0 && (roles[roles.length - 1] !== "user" || ids.length === 1)) {
+			best = { ids: [...ids], tokens };
+		}
+	};
+	for (const e of entries) {
+		if (e.id === firstKeptEntryId || e.type === "compaction" || e.type === "branch_summary") break;
+		if (SILENT.has(e.type)) continue;
+		if (e.type !== "message" || !e.message) break; // custom messages end the head
+		const m = e.message as AgentMessage & { role: string; content?: unknown };
+		if (m.role === "user" || m.role === "assistant") mark();
+		const t = estimate(m);
+		if (tokens + t > budget) return finish(entries, best);
+		ids.push(e.id);
+		roles.push(m.role);
+		tokens += t;
+		if (m.role === "assistant" && Array.isArray(m.content)) {
+			openCalls += (m.content as { type: string }[]).filter((c) => c.type === "toolCall").length;
+		} else if (m.role === "toolResult") {
+			openCalls = Math.max(0, openCalls - 1);
+		}
+	}
+	mark();
+	return finish(entries, best);
+}
+
+function finish(entries: EntryLike[], best: HeadPick): HeadPick {
+	// a head must end with a complete exchange, and must start with the user's first message
+	if (best.ids.length === 0) return best;
+	const first = entries.find((e) => e.id === best.ids[0]);
+	if ((first?.message as { role?: string } | undefined)?.role !== "user") return { ids: [], tokens: 0 };
+	return best;
+}
+
+/**
+ * Put the head back in front of the compaction summary (context event). `messages` is what pi is about to
+ * send: [compactionSummary, kept..., new...]. Returns undefined when nothing changes.
+ */
+export function insertHead(messages: AgentMessage[], head: AgentMessage[]): AgentMessage[] | undefined {
+	if (head.length === 0) return undefined;
+	const i = messages.findIndex((m) => (m as { role: string }).role === "compactionSummary");
+	if (i < 0) return undefined;
+	return [...messages.slice(0, i), ...head, ...messages.slice(i)];
+}
+
+export interface Rule {
+	text: string;
+	at: number;
+}
+
+export function rulesBlock(rules: Rule[]): string {
+	if (rules.length === 0) return "";
+	const lines = rules.map((r, i) => `${i + 1}. ${r.text}`);
+	return `## Fixed rules (saved with save_rule, always valid)\n${lines.join("\n")}\n\n`;
+}
+
+export const SUMMARY_INSTRUCTION = `Stop the current task for a moment: the conversation is about to be compacted.
+
+The opening of this conversation (the first request and what was read right after it) and the most recent exchanges will stay verbatim. Everything in between will be replaced by the summary you write now, so it must carry everything needed to continue without rereading it.
+
+Write the summary in the language of the conversation, with these sections:
+## Goal
+## Constraints & Preferences
+## Progress (Done / In Progress / Blocked)
+## Key Decisions (with the reason for each)
+## Next Steps
+## Critical Context (names, numbers, paths, quotes and data that must not be lost)
+
+Do not call tools. Do not repeat the fixed rules saved with save_rule: they are kept separately. Answer with the summary only.`;
+
+/**
+ * The summary request: the last payload sent to Inkwell (exact bytes up to its last message, so the prefix
+ * is a cache hit) plus one user message. Same tools and reasoning effort, since Inkwell renders both before
+ * the first message: changing them would invalidate the whole cache.
+ */
+export function inPlaceRequest(lastPayload: Record<string, unknown>, instruction: string, maxTokens = 8192) {
+	const body: Record<string, unknown> = structuredClone(lastPayload);
+	const messages = Array.isArray(body.messages) ? [...(body.messages as unknown[])] : [];
+	messages.push({ role: "user", content: instruction });
+	body.messages = messages;
+	body.stream = false;
+	delete body.stream_options;
+	if ("max_completion_tokens" in body) body.max_completion_tokens = maxTokens;
+	else body.max_tokens = maxTokens;
+	return body;
+}
+
+/** Text of a non-streaming chat completion, without a thinking preamble. */
+export function completionText(resp: unknown): string {
+	const r = resp as { choices?: { message?: { content?: unknown } }[] };
+	const c = r?.choices?.[0]?.message?.content;
+	if (typeof c === "string") return c.trim();
+	if (Array.isArray(c)) return c.map((p) => (typeof p === "string" ? p : (p?.text ?? ""))).join("").trim();
+	return "";
+}
+
+export function fileListsSection(readFiles: string[], modifiedFiles: string[]): string {
+	const out: string[] = [];
+	if (readFiles.length) out.push(`<read-files>\n${readFiles.join("\n")}\n</read-files>`);
+	if (modifiedFiles.length) out.push(`<modified-files>\n${modifiedFiles.join("\n")}\n</modified-files>`);
+	return out.length ? `\n\n${out.join("\n\n")}` : "";
+}

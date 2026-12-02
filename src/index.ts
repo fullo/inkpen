@@ -1,0 +1,473 @@
+/**
+ * Inkpen: a pi extension that makes pi work well with Inkwell, a local inference engine with a prefix cache.
+ *
+ *  - registers Inkwell as a pi provider, with the context each mode really has (read from the server);
+ *  - compacts without losing the cache: the summary is one more turn of the cached conversation, and the
+ *    opening of the conversation stays verbatim;
+ *  - save_rule: lasting decisions, kept in a fixed block at the top of every summary;
+ *  - web_fetch: web pages as Markdown, not HTML;
+ *  - a footer meter: context used, cache hits, what a full re-read would cost on this machine.
+ */
+
+import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
+import { compact, estimateTokens } from "@mariozechner/pi-coding-agent";
+import { resolve } from "node:path";
+import { Type } from "typebox";
+import {
+	completionText,
+	fileListsSection,
+	inPlaceRequest,
+	insertHead,
+	pickHead,
+	type Rule,
+	rulesBlock,
+	SUMMARY_INSTRUCTION,
+} from "./compaction.ts";
+import { search } from "./corpus.ts";
+import { fetchPage } from "./fetch.ts";
+import { decodeAt, decodeLine, tokensForSpeed } from "./speed.ts";
+import {
+	baseUrl,
+	fetchProfile,
+	isInkwellModel,
+	type Mode,
+	modeOfModelId,
+	type Profile,
+	PROVIDER,
+	providerModels,
+	rereadSeconds,
+} from "./inkwell.ts";
+
+const RULE_ENTRY = "inkpen-rule";
+const STATUS_KEY = "inkpen";
+/** Share of the context window the verbatim opening may take after compaction. */
+const HEAD_SHARE = Number(process.env.INKPEN_HEAD_SHARE ?? "0.25");
+/**
+ * Generation speed to defend (tokens/s): Inkpen compacts once the context would make generation slower than
+ * this. 0 turns it off (pi then compacts only near the context window).
+ */
+const MIN_DECODE = Number(process.env.INKPEN_MIN_DECODE ?? "25");
+
+interface InkpenDetails {
+	inkpen?: { headIds: string[]; method: "in-place" | "pi"; rules: number };
+	readFiles?: string[];
+	modifiedFiles?: string[];
+}
+
+export function fmtTokens(n: number): string {
+	return n >= 10000 ? `${Math.round(n / 1000)}K` : n >= 1000 ? `${(n / 1000).toFixed(1)}K` : `${n}`;
+}
+
+export function fmtSeconds(s: number): string {
+	if (s < 60) return `${Math.round(s)} s`;
+	const m = Math.floor(s / 60);
+	const r = Math.round(s - m * 60);
+	return r ? `${m} min ${r} s` : `${m} min`;
+}
+
+export default async function inkpen(pi: ExtensionAPI) {
+	let profile: Profile | undefined = await fetchProfile();
+
+	pi.registerProvider(PROVIDER, {
+		name: "Inkwell",
+		baseUrl: `${baseUrl()}/v1`,
+		apiKey: "inkwell",
+		api: "openai-completions",
+		models: providerModels(profile),
+	});
+
+	/** The last request body sent to Inkwell, exactly as sent (the prefix the server has cached). */
+	let lastPayload: Record<string, unknown> | undefined;
+	let warnedSwitch = false;
+	/** Context size at the last compaction Inkpen started (-1: just compacted, measure at the next turn). */
+	let compactedAt = 0;
+
+	const branch = (ctx: ExtensionContext) => ctx.sessionManager.getBranch() as unknown as Array<Record<string, any>>;
+
+	const rules = (ctx: ExtensionContext): Rule[] =>
+		branch(ctx)
+			.filter((e) => e.type === "custom" && e.customType === RULE_ENTRY && e.data?.text)
+			.map((e) => e.data as Rule);
+
+	const latestCompaction = (ctx: ExtensionContext) => {
+		const b = branch(ctx);
+		for (let i = b.length - 1; i >= 0; i--) if (b[i].type === "compaction") return b[i];
+		return undefined;
+	};
+
+	const modeNow = (ctx: ExtensionContext): Mode | undefined => {
+		const m = ctx.model ? modeOfModelId(ctx.model.id) : undefined;
+		if (m && m !== "auto") return m;
+		return profile?.current_mode ?? undefined;
+	};
+
+	const lastUsage = (ctx: ExtensionContext) => {
+		const b = branch(ctx);
+		for (let i = b.length - 1; i >= 0; i--) {
+			const m = b[i].type === "message" ? b[i].message : undefined;
+			if (m?.role === "assistant" && m.usage) return m.usage as { input: number; cacheRead: number };
+		}
+		return undefined;
+	};
+
+	const updateStatus = (ctx: ExtensionContext) => {
+		if (!ctx.hasUI || !isInkwellModel(ctx.model)) {
+			ctx.ui.setStatus(STATUS_KEY, undefined);
+			return;
+		}
+		const usage = ctx.getContextUsage();
+		const parts: string[] = [];
+		const mode = modeNow(ctx);
+		parts.push(`inkwell ${mode ?? "?"}`);
+		if (usage?.tokens != null) {
+			parts.push(`${fmtTokens(usage.tokens)}/${fmtTokens(usage.contextWindow)} (${Math.round(usage.percent ?? 0)}%)`);
+		}
+		const line = mode ? decodeLine(profile, mode) : undefined;
+		if (line && usage?.tokens != null) parts.push(`~${Math.round(decodeAt(line, usage.tokens))} tok/s`);
+		const u = lastUsage(ctx);
+		if (u && u.input + u.cacheRead > 0) parts.push(`cache ${Math.round((100 * u.cacheRead) / (u.input + u.cacheRead))}%`);
+		if (usage?.tokens && mode) {
+			const s = rereadSeconds(profile, mode, usage.tokens);
+			if (s) parts.push(`full re-read ${fmtSeconds(s)}`);
+		}
+		ctx.ui.setStatus(STATUS_KEY, parts.join(" · "));
+	};
+
+	// --- provider payloads -------------------------------------------------------------------------
+
+	pi.on("before_provider_request", (event, ctx) => {
+		if (isInkwellModel(ctx.model) && event.payload && typeof event.payload === "object") {
+			lastPayload = structuredClone(event.payload as Record<string, unknown>);
+		}
+		return undefined;
+	});
+
+	// --- the verbatim opening goes back in front of the summary ------------------------------------
+
+	pi.on("context", (event, ctx) => {
+		const c = latestCompaction(ctx);
+		const ids: string[] | undefined = (c?.details as InkpenDetails | undefined)?.inkpen?.headIds;
+		if (!ids?.length) return undefined;
+		const byId = new Map(ctx.sessionManager.getEntries().map((e: any) => [e.id, e]));
+		const head = ids.map((id) => (byId.get(id) as any)?.message).filter(Boolean) as AgentMessage[];
+		if (head.length !== ids.length) return undefined;
+		const messages = insertHead(event.messages, head);
+		return messages ? { messages } : undefined;
+	});
+
+	// --- compaction ---------------------------------------------------------------------------------
+
+	pi.on("session_before_compact", async (event, ctx) => {
+		const { preparation, branchEntries, signal, customInstructions } = event;
+		const window = ctx.model?.contextWindow ?? 128000;
+		const prev = latestCompaction(ctx)?.details as InkpenDetails | undefined;
+		const head =
+			prev?.inkpen?.headIds !== undefined
+				? { ids: prev.inkpen.headIds, tokens: 0 }
+				: pickHead(branchEntries as any, preparation.firstKeptEntryId, Math.floor(window * HEAD_SHARE), estimateTokens);
+		const saved = rules(ctx);
+		const fileOps = preparation.fileOps;
+		const modified = new Set([...fileOps.edited, ...fileOps.written]);
+		const readFiles = [...fileOps.read].filter((f) => !modified.has(f)).sort();
+		const modifiedFiles = [...modified].sort();
+		const details: InkpenDetails = { readFiles, modifiedFiles, inkpen: { headIds: head.ids, method: "in-place", rules: saved.length } };
+
+		// 1. in place, on Inkwell: the cached conversation plus one question
+		if (isInkwellModel(ctx.model) && lastPayload) {
+			const instruction = customInstructions ? `${SUMMARY_INSTRUCTION}\n\nAlso: ${customInstructions}` : SUMMARY_INSTRUCTION;
+			const body = inPlaceRequest(lastPayload, instruction);
+			if (ctx.hasUI) ctx.ui.notify("Inkpen: compacting in place (the cached conversation is reused)", "info");
+			try {
+				const t0 = Date.now();
+				const r = await fetch(`${baseUrl()}/v1/chat/completions`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json", Authorization: "Bearer inkwell" },
+					body: JSON.stringify(body),
+					signal,
+				});
+				if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 300)}`);
+				const json = await r.json();
+				const text = completionText(json);
+				if (text.length > 0) {
+					const cached = (json as any)?.usage?.prompt_tokens_details?.cached_tokens;
+					if (ctx.hasUI) {
+						const how = typeof cached === "number" ? `, ${fmtTokens(cached)} tokens from cache` : "";
+						ctx.ui.notify(`Inkpen: summary ready in ${fmtSeconds((Date.now() - t0) / 1000)}${how}`, "info");
+					}
+					return {
+						compaction: {
+							summary: rulesBlock(saved) + text + fileListsSection(readFiles, modifiedFiles),
+							firstKeptEntryId: preparation.firstKeptEntryId,
+							tokensBefore: preparation.tokensBefore,
+							details,
+						},
+					};
+				}
+				if (ctx.hasUI) ctx.ui.notify("Inkpen: empty summary, falling back to pi's compaction", "warning");
+			} catch (e) {
+				if (signal.aborted) return { cancel: true };
+				if (ctx.hasUI) ctx.ui.notify(`Inkpen: in-place summary failed (${(e as Error).message}), falling back`, "warning");
+			}
+		}
+
+		// 2. any other model: pi's own summary, without the head, plus the rules
+		if (!ctx.model) return undefined;
+		const auth = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model);
+		if (!auth.ok) return undefined;
+		const headMsgs = new Set(
+			(branchEntries as any[]).filter((e) => head.ids.includes(e.id)).map((e) => e.message),
+		);
+		const prep = { ...preparation, messagesToSummarize: preparation.messagesToSummarize.filter((m) => !headMsgs.has(m)) };
+		try {
+			const res = await compact(prep, ctx.model, auth.apiKey ?? "", auth.headers, customInstructions, signal);
+			details.inkpen!.method = "pi";
+			return {
+				compaction: {
+					summary: rulesBlock(saved) + res.summary,
+					firstKeptEntryId: res.firstKeptEntryId,
+					tokensBefore: res.tokensBefore,
+					details: { ...(res.details as object), inkpen: details.inkpen },
+				},
+			};
+		} catch (e) {
+			if (signal.aborted) return { cancel: true };
+			return undefined; // let pi try on its own
+		}
+	});
+
+	// --- rules ----------------------------------------------------------------------------------------
+
+	pi.registerTool({
+		name: "save_rule",
+		label: "Save rule",
+		description:
+			"Save a lasting rule or decision for the whole work (style, terminology, sources, structure). Saved rules survive compaction: they are kept verbatim at the top of every summary.",
+		promptSnippet: "Save a lasting rule or decision so that it survives compaction",
+		promptGuidelines: [
+			"Use save_rule when the user states a lasting decision, constraint or style rule for the whole work, or confirms one you proposed; one rule per call, in one or two sentences.",
+		],
+		parameters: Type.Object({
+			rule: Type.String({ description: "The rule, self-contained (understandable without the conversation)" }),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			const text = params.rule.trim().replace(/\s+/g, " ");
+			const n = rules(ctx).length + 1;
+			pi.appendEntry(RULE_ENTRY, { text, at: Date.now() } satisfies Rule);
+			return {
+				content: [{ type: "text", text: `Rule ${n} saved: ${text}` }],
+				details: { n, text },
+			};
+		},
+	});
+
+	pi.registerCommand("rules", {
+		description: "Inkpen: list the rules saved with save_rule",
+		handler: async (_args, ctx) => {
+			const list = rules(ctx);
+			ctx.ui.notify(
+				list.length ? list.map((r, i) => `${i + 1}. ${r.text}`).join("\n") : "No rules saved yet (the model saves them with save_rule).",
+				"info",
+			);
+		},
+	});
+
+	// --- web pages ------------------------------------------------------------------------------------
+
+	pi.registerTool({
+		name: "web_fetch",
+		label: "Web fetch",
+		description:
+			"Read a web page as clean Markdown (main content only: no menus, scripts or styles). With query, keep only the sections of a long page that match it.",
+		promptSnippet: "Read a web page as Markdown (main content only)",
+		promptGuidelines: [
+			"Use web_fetch instead of curl or wget to read web pages; pass query with a few keywords to keep only the relevant sections of long pages.",
+		],
+		parameters: Type.Object({
+			url: Type.String({ description: "http(s) URL of the page" }),
+			query: Type.Optional(Type.String({ description: "Keywords: keep only the sections that match them" })),
+			max_chars: Type.Optional(Type.Number({ description: "Maximum characters returned (default 20000)" })),
+		}),
+		async execute(_id, params, signal) {
+			const maxChars = Math.max(1000, Math.min(params.max_chars ?? 20000, 200000));
+			const page = await fetchPage(params.url, { query: params.query, maxChars, signal });
+			const head = `# ${page.title || page.url}\nSource: ${page.url}\n\n`;
+			const tail = page.truncated
+				? `\n\n[web_fetch: ${page.markdown.length} of ${page.fullLength} characters${params.query ? `, sections matching "${params.query}"` : ""}. Call again with another query or a larger max_chars for more.]`
+				: "";
+			return {
+				content: [{ type: "text", text: head + page.markdown + tail }],
+				details: { url: page.url, title: page.title, chars: page.markdown.length, fullLength: page.fullLength },
+			};
+		},
+	});
+
+	// --- the material of the work -------------------------------------------------------------------
+
+	pi.registerTool({
+		name: "corpus_search",
+		label: "Corpus search",
+		description:
+			"Search a folder of books, chapters, notes and transcripts (Markdown, text, subtitles) and return the best-matching passages with file and line. Much cheaper than reading whole files: use it first, then read only the lines you need.",
+		promptSnippet: "Find passages in books, notes and transcripts without reading whole files",
+		promptGuidelines: [
+			"Use corpus_search before reading whole books or long sources: it returns the matching passages with file:line; then read only the needed lines (read with offset/limit). Every file kept in the context slows down each generated token.",
+		],
+		parameters: Type.Object({
+			query: Type.String({ description: "Words to look for (any language; accents are ignored)" }),
+			path: Type.Optional(Type.String({ description: "Folder to search, relative to the working directory (default: the working directory)" })),
+			k: Type.Optional(Type.Number({ description: "Number of passages (default 8, max 30)" })),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			const root = resolve(ctx.cwd, params.path ?? ".");
+			const k = Math.max(1, Math.min(params.k ?? 8, 30));
+			const r = search(root, params.query, k);
+			if (r.hits.length === 0) {
+				return { content: [{ type: "text", text: `No passage matches "${params.query}" (${r.files} files searched).` }], details: { hits: 0 } };
+			}
+			const body = r.hits
+				.map((h) => {
+					const t = h.text.length > 1500 ? `${h.text.slice(0, 1500)}…` : h.text;
+					return `### ${h.file}:${h.line}${h.heading ? ` (${h.heading})` : ""}\n${t}`;
+				})
+				.join("\n\n");
+			return {
+				content: [{ type: "text", text: `${r.hits.length} passages from ${r.files} files:\n\n${body}` }],
+				details: { hits: r.hits.length, files: r.files, chunks: r.chunks },
+			};
+		},
+	});
+
+	// --- meter and warnings -------------------------------------------------------------------------
+
+	pi.on("session_start", async (_e, ctx) => {
+		lastPayload = undefined;
+		warnedSwitch = false;
+		compactedAt = 0;
+		updateStatus(ctx);
+	});
+
+	/** Tokens beyond which generation would drop under MIN_DECODE, for the current mode. */
+	const speedBudget = (ctx: ExtensionContext): number | undefined => {
+		const mode = modeNow(ctx);
+		const line = mode && MIN_DECODE > 0 ? decodeLine(profile, mode) : undefined;
+		return line ? tokensForSpeed(line, MIN_DECODE) : undefined;
+	};
+
+	pi.on("agent_end", async (_e, ctx) => {
+		if (!isInkwellModel(ctx.model)) return;
+		profile = (await fetchProfile()) ?? profile;
+		// pi may have shut the session down while the profile was loading (print mode exits after the answer)
+		try {
+			ctx.sessionManager.getLeafId();
+		} catch {
+			return;
+		}
+		updateStatus(ctx);
+		// defend the generation speed: compact when the context makes generation slower than MIN_DECODE
+		const tokens = ctx.getContextUsage()?.tokens;
+		const budget = speedBudget(ctx);
+		const window = ctx.model?.contextWindow ?? Infinity;
+		if (compactedAt === -1 && tokens) compactedAt = tokens;
+		if (tokens && budget && budget < window - 16384 && tokens > budget && budget > 48000) {
+			// after a compaction the context is head + summary + recent turns; compact again only once it has grown
+			if (compactedAt === 0 || tokens > compactedAt + budget * 0.2) {
+				compactedAt = tokens;
+				if (ctx.hasUI) {
+					ctx.ui.notify(
+						`Inkpen: ${fmtTokens(tokens)} tokens in context; beyond ${fmtTokens(budget)} generation drops under ${MIN_DECODE} tok/s. Compacting.`,
+						"info",
+					);
+				}
+				ctx.compact({
+					onComplete: () => {
+						compactedAt = -1; // measured at the next agent_end
+						updateStatus(ctx);
+					},
+				});
+				return;
+			}
+		}
+		// the automatic model leaves the precise weights once the conversation outgrows their context
+		const usage = ctx.getContextUsage();
+		const precise = profile?.contexts?.precise;
+		if (
+			ctx.hasUI &&
+			!warnedSwitch &&
+			ctx.model &&
+			modeOfModelId(ctx.model.id) === "auto" &&
+			profile?.current_mode === "precise" &&
+			precise &&
+			usage?.tokens &&
+			usage.tokens + 8192 > precise * 0.9
+		) {
+			warnedSwitch = true;
+			ctx.ui.notify(
+				`Inkpen: ${fmtTokens(usage.tokens)} tokens, close to the precise context (${fmtTokens(precise)}). Beyond it Inkwell moves to the fast weights. Run /compact now to stay on the precise ones.`,
+				"warning",
+			);
+		}
+	});
+
+	pi.on("turn_end", async (_e, ctx) => updateStatus(ctx));
+	pi.on("session_compact", async (_e, ctx) => updateStatus(ctx));
+
+	const warnReread = (ctx: ExtensionContext, what: string) => {
+		if (!ctx.hasUI || !isInkwellModel(ctx.model)) return;
+		const tokens = ctx.getContextUsage()?.tokens;
+		const mode = modeNow(ctx);
+		if (!tokens || tokens < 4096 || !mode) return;
+		const s = rereadSeconds(profile, mode, tokens);
+		ctx.ui.notify(
+			`Inkpen: ${what} changes the start of the prompt, so Inkwell reads the whole conversation again (${fmtTokens(tokens)} tokens${s ? `, about ${fmtSeconds(s)}` : ""}).`,
+			"warning",
+		);
+	};
+
+	pi.on("thinking_level_select", async (e, ctx) => {
+		if (e.previousLevel !== undefined && e.level !== e.previousLevel) warnReread(ctx, "changing the thinking level");
+	});
+
+	pi.on("model_select", async (e, ctx) => {
+		if (e.source === "restore" || !e.previousModel) return updateStatus(ctx);
+		if (isInkwellModel(e.model) && isInkwellModel(e.previousModel) && e.model.id !== e.previousModel.id) {
+			warnReread(ctx, "changing Inkwell mode (weights reload in 15-30 s)");
+		}
+		updateStatus(ctx);
+	});
+
+	pi.registerCommand("inkpen", {
+		description: "Inkpen: Inkwell status, context and cache",
+		handler: async (_args, ctx) => {
+			profile = (await fetchProfile()) ?? profile;
+			const usage = ctx.getContextUsage();
+			const mode = modeNow(ctx);
+			const lines = [
+				`Inkwell ${profile ? `at ${baseUrl()}` : `not reachable at ${baseUrl()}`}`,
+				profile ? `weights loaded: ${profile.current_mode ?? "?"}, KV ${profile.kv ?? "?"}, cached tokens ${fmtTokens(profile.cached_tokens ?? 0)}` : "",
+				profile?.contexts
+					? `contexts: ${Object.entries(profile.contexts)
+							.filter(([, v]) => v)
+							.map(([k, v]) => `${k} ${fmtTokens(v as number)}`)
+							.join(", ")}`
+					: "",
+				ctx.model ? `pi model: ${ctx.model.provider}/${ctx.model.id} (window ${fmtTokens(ctx.model.contextWindow)})` : "",
+				usage?.tokens != null ? `context used: ${fmtTokens(usage.tokens)} (${Math.round(usage.percent ?? 0)}%)` : "",
+			];
+			if (usage?.tokens && mode) {
+				const s = rereadSeconds(profile, mode, usage.tokens);
+				if (s) lines.push(`full re-read on ${mode}: ${fmtSeconds(s)}; in-place compaction reads only the instruction`);
+			}
+			const line = mode ? decodeLine(profile, mode) : undefined;
+			if (line && usage?.tokens != null) {
+				lines.push(`generation now ~${Math.round(decodeAt(line, usage.tokens))} tok/s (${Math.round(decodeAt(line, 0))} with an empty context, ${Math.round(decodeAt(line, 1_000_000))} at 1M)`);
+				const budget = speedBudget(ctx);
+				if (budget) lines.push(`speed budget: compaction beyond ${fmtTokens(budget)} tokens (INKPEN_MIN_DECODE=${MIN_DECODE} tok/s)`);
+			}
+			const c = latestCompaction(ctx)?.details as InkpenDetails | undefined;
+			if (c?.inkpen) lines.push(`last compaction: ${c.inkpen.method}, ${c.inkpen.headIds.length} opening messages kept, ${c.inkpen.rules} rules`);
+			lines.push(`rules saved: ${rules(ctx).length}`);
+			ctx.ui.notify(lines.filter(Boolean).join("\n"), "info");
+		},
+	});
+}
