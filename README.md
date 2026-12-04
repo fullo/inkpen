@@ -39,6 +39,7 @@ compaction that does not throw the cache away.
 | **`web_fetch`** | A web page as Markdown (main content only, via Firefox's Readability), optionally cut to the sections matching a query. No model call. |
 | **`/btw`** | A side question about the conversation. The request is the cached conversation plus the question, so Inkwell reads only the question; the answer is shown but never added to the history. |
 | **`delegate`** | A tool that runs a reading task in a separate, short-lived pi session (read-only tools) and returns only a compact report with `file:line` sources. |
+| **Loop watch** | Inkling-2-Mini sometimes keeps repeating the same reasoning, especially while debugging code (its model card says so). Inkpen reads the thinking while it streams and looks for a phrase of 12 words that keeps coming back, or for recent thinking that compresses far too well (a loop that rewords itself a little). The first time, it only warns. If the same repetition comes back after the warning, it stops the answer and asks the model to answer with what it already knows. The thinking level does not change, so Inkwell keeps its cache. The same rule applies to tool calls: the third identical call in a row (same tool, same arguments) gets a warning, the next one is blocked. `/inkpen loops` shows the counters. |
 | **Meter** | Footer: mode, context used, cache hits of the last request, generation speed at this context, cost of a full re-read. `/inkpen` shows the details. Warns before changes that make Inkwell read everything again (thinking level, mode). |
 
 ## `/btw` and `delegate`: when to use them
@@ -101,6 +102,9 @@ warming requests would only keep the GPU busy).
 | `INKWELL_URL` | `http://127.0.0.1:8085` | Inkwell server |
 | `INKPEN_MIN_DECODE` | `25` | generation speed to defend, tokens/s (`0`: compact only near the context window) |
 | `INKPEN_HEAD_SHARE` | `0.25` | share of the context window the verbatim opening may take |
+| `INKPEN_LOOP_WATCH` | on | `off` turns the loop watch off |
+| `INKPEN_LOOP_WORDS`, `INKPEN_LOOP_REPEATS` | `12`, `5` | a phrase of this many words, seen this many times, is a repetition |
+| `INKPEN_LOOP_LOG` | none | JSONL file with one line per warning, stop, blocked call and answer cut at `max_tokens` |
 
 ## How to build the context
 
@@ -140,6 +144,7 @@ prompt makes it read everything again. In practice:
 npm install
 npm test          # unit tests
 npm run e2e       # real pi in RPC mode against a mock Inkwell (test/mock-inkwell.mjs)
+npm run e2e:loop  # the same, with a mock Inkwell whose thinking loops: warning, stop, request for the answer
 npm run typecheck
 ```
 

@@ -31,6 +31,8 @@ import {
 	SUMMARY_INSTRUCTION,
 } from "./compaction.ts";
 import { search } from "./corpus.ts";
+import { appendFileSync } from "node:fs";
+import { DEFAULT_WATCH, LOOP_NUDGE, newStats, RepeatedCalls, statsReport, ThinkingWatch } from "./loops.ts";
 import { fetchPage } from "./fetch.ts";
 import { assistantAsOpenAI, BTW_INSTRUCTION, runDelegate } from "./side.ts";
 import { decodeAt, decodeLine, tokensForSpeed } from "./speed.ts";
@@ -56,6 +58,10 @@ const HEAD_SHARE = Number(process.env.INKPEN_HEAD_SHARE ?? "0.25");
  * this. 0 turns it off (pi then compacts only near the context window).
  */
 const MIN_DECODE = Number(process.env.INKPEN_MIN_DECODE ?? "25");
+/** Thinking-loop watch: "off" disables it; INKPEN_LOOP_WORDS / INKPEN_LOOP_REPEATS tune it. */
+const LOOP_WATCH = process.env.INKPEN_LOOP_WATCH !== "off";
+/** Optional JSONL file with one line per loop event (warning, stop, blocked call, cut answer). */
+const LOOP_LOG = process.env.INKPEN_LOOP_LOG;
 /** Set in the pi processes started by delegate: no nested delegation, no speed budget. */
 const CHILD = process.env.INKPEN_CHILD === "1";
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -600,6 +606,104 @@ export default async function inkpen(pi: ExtensionAPI) {
 		}
 	});
 
+	// --- thinking loops: warn the first time, act if the same repetition comes back ------------------------
+
+	const watch = new ThinkingWatch({
+		...DEFAULT_WATCH,
+		words: Number(process.env.INKPEN_LOOP_WORDS ?? DEFAULT_WATCH.words),
+		repeats: Number(process.env.INKPEN_LOOP_REPEATS ?? DEFAULT_WATCH.repeats),
+	});
+	const calls = new RepeatedCalls(3);
+	const loopStats = newStats();
+	let thinkingChars = 0;
+	let stopped = false;
+	let nudgePending = false;
+	const loopEvent = (ctx: ExtensionContext, kind: string, detail: Record<string, unknown>, text: string, level: "info" | "warning") => {
+		if (ctx.hasUI) ctx.ui.notify(text, level);
+		if (LOOP_LOG) {
+			try {
+				appendFileSync(LOOP_LOG, JSON.stringify({ t: new Date().toISOString(), kind, model: ctx.model?.id, ...detail }) + "\n");
+			} catch {
+				// the log is a convenience: never break the session for it
+			}
+		}
+	};
+	const short = (p: string) => (p.length > 80 ? `${p.slice(0, 77)}...` : p);
+
+	pi.on("message_start", async (e, _ctx) => {
+		if (e.message.role === "assistant") {
+			watch.startMessage();
+			thinkingChars = 0;
+			stopped = false;
+		} else if (e.message.role === "user") {
+			calls.reset();
+		}
+	});
+
+	pi.on("message_update", async (e, ctx) => {
+		const ev = e.assistantMessageEvent as { type: string; delta?: string };
+		if (!LOOP_WATCH || ev.type !== "thinking_delta" || !ev.delta || stopped) return;
+		thinkingChars += ev.delta.length;
+		const v = watch.push(ev.delta);
+		if (v.action === "warn") {
+			loopStats.warnings++;
+			loopEvent(ctx, "warn", { phrase: v.phrase, count: v.count, why: v.why }, `Inkpen: the thinking is repeating itself ("${short(v.phrase)}", ${v.count} times). Letting it go on; if the same repetition comes back, Inkpen stops it and asks for the answer.`, "warning");
+		} else if (v.action === "act") {
+			loopStats.stops++;
+			stopped = true;
+			nudgePending = true;
+			watch.forget();
+			loopEvent(ctx, "stop", { phrase: v.phrase, count: v.count, why: v.why, thinkingChars }, `Inkpen: the same repetition came back after the warning ("${short(v.phrase)}", ${v.count} times). Stopping the thinking and asking for the answer.`, "warning");
+			ctx.abort();
+		}
+	});
+
+	pi.on("message_end", async (e, ctx) => {
+		const m = e.message as { role: string; stopReason?: string; content?: Array<{ type: string; text?: string }> };
+		if (m.role !== "assistant") return;
+		loopStats.thinkingChars.push(thinkingChars);
+		if (m.stopReason === "length") {
+			loopStats.truncated++;
+			const answered = (m.content ?? []).some((c) => c.type === "text" && c.text?.trim());
+			loopEvent(ctx, "cut", { thinkingChars, answered }, answered ? "Inkpen: the answer was cut at max_tokens." : "Inkpen: the answer was cut at max_tokens while the model was still thinking (a possible loop).", "warning");
+		}
+	});
+
+	pi.on("agent_end", async (_e, ctx) => {
+		if (!nudgePending) return;
+		nudgePending = false;
+		// the thinking level stays as it is: Inkwell writes it before the first message, so changing it would
+		// make the whole conversation be read again
+		// an aborted run does not take queued follow-ups: wait until pi is idle, then start a new turn
+		const started = Date.now();
+		const timer = setInterval(() => {
+			if (ctx.isIdle()) {
+				clearInterval(timer);
+				pi.sendUserMessage(LOOP_NUDGE);
+			} else if (Date.now() - started > 10000) {
+				clearInterval(timer);
+				if (ctx.hasUI) ctx.ui.notify("Inkpen: the loop was stopped; ask for the answer when ready.", "warning");
+			}
+		}, 50);
+	});
+
+	pi.on("tool_call", async (e, ctx) => {
+		if (!LOOP_WATCH) return undefined;
+		const r = calls.push(e.toolName, e.input);
+		if (r === "warn") {
+			loopStats.warnings++;
+			loopEvent(ctx, "warn-call", { tool: e.toolName }, `Inkpen: ${e.toolName} called ${calls.limit} times in a row with the same arguments. One more identical call will be blocked.`, "warning");
+		} else if (r === "block") {
+			loopStats.blockedCalls++;
+			loopEvent(ctx, "block-call", { tool: e.toolName }, `Inkpen: blocked a repeated ${e.toolName} call (same arguments again).`, "warning");
+			return {
+				block: true,
+				reason: `Blocked by Inkpen: this exact ${e.toolName} call already ran ${calls.limit} times in a row with the same arguments. Do not repeat it; change approach, or answer with what you know.`,
+			};
+		}
+		return undefined;
+	});
+
 	pi.on("turn_end", async (_e, ctx) => updateStatus(ctx));
 	pi.on("session_compact", async (_e, ctx) => updateStatus(ctx));
 
@@ -628,8 +732,12 @@ export default async function inkpen(pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("inkpen", {
-		description: "Inkpen: Inkwell status, context and cache",
-		handler: async (_args, ctx) => {
+		description: "Inkpen: Inkwell status, context and cache (/inkpen loops: thinking-loop counters)",
+		handler: async (args, ctx) => {
+			if (args?.trim() === "loops") {
+				ctx.ui.notify(`${statsReport(loopStats)}${LOOP_WATCH ? "" : "\n  (watch off: INKPEN_LOOP_WATCH=off)"}`, "info");
+				return;
+			}
 			profile = (await fetchProfile()) ?? profile;
 			const usage = ctx.getContextUsage();
 			const mode = modeNow(ctx);

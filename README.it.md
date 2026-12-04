@@ -39,6 +39,7 @@ quando servono, e una compattazione che non butta via la cache.
 | **`web_fetch`** | Una pagina web in Markdown (solo il contenuto principale, con Readability di Firefox), tagliata se serve alle sezioni che contengono le parole cercate. Nessuna chiamata al modello. |
 | **`/btw`** | Una domanda a lato sulla conversazione. La richiesta è la conversazione in cache più la domanda, quindi Inkwell legge solo la domanda; la risposta si vede ma non entra nella storia. |
 | **`delegate`** | Uno strumento che fa svolgere un compito di lettura a una sessione pi separata e breve (strumenti di sola lettura) e restituisce solo un resoconto compatto con le fonti `file:riga`. |
+| **Sentinella dei loop** | Inkling-2-Mini a volte continua a ripetere lo stesso ragionamento, soprattutto quando fa il debug di codice (lo dice la sua model card). Inkpen legge il ragionamento mentre arriva e cerca una frase di 12 parole che continua a tornare, oppure un ragionamento recente che si comprime troppo bene (un loop che cambia un po' le parole). La prima volta avvisa e basta. Se dopo l'avviso torna la stessa ripetizione, interrompe la risposta e chiede al modello di rispondere con quello che sa già. Il livello di ragionamento non cambia, così Inkwell tiene la cache. La stessa regola vale per gli strumenti: la terza chiamata identica di fila (stesso strumento, stessi argomenti) riceve un avviso, la successiva viene bloccata. `/inkpen loops` mostra i contatori. |
 | **Contatore** | Nel piè di pagina: modalità, contesto usato, cache dell'ultima richiesta, velocità di generazione a questo contesto, costo di una rilettura completa. `/inkpen` mostra i dettagli. Avvisa prima dei cambi che costringono Inkwell a rileggere tutto (livello di ragionamento, modalità). |
 
 ## `/btw` e `delegate`: quando usarli
@@ -102,6 +103,9 @@ scade, e le richieste di riscaldamento terrebbero solo occupata la GPU).
 | `INKWELL_URL` | `http://127.0.0.1:8085` | server Inkwell |
 | `INKPEN_MIN_DECODE` | `25` | velocità di generazione da difendere, token/s (`0`: compatta solo vicino al limite del contesto) |
 | `INKPEN_HEAD_SHARE` | `0.25` | quota del contesto che l'inizio tenuto parola per parola può occupare |
+| `INKPEN_LOOP_WATCH` | attiva | `off` spegne la sentinella dei loop |
+| `INKPEN_LOOP_WORDS`, `INKPEN_LOOP_REPEATS` | `12`, `5` | una frase di tante parole, vista tante volte, è una ripetizione |
+| `INKPEN_LOOP_LOG` | nessuno | file JSONL con una riga per ogni avviso, interruzione, chiamata bloccata e risposta tagliata a `max_tokens` |
 
 ## Come costruire il contesto
 
@@ -143,6 +147,7 @@ costringe a rileggere tutto. In pratica:
 npm install
 npm test          # test di unità
 npm run e2e       # pi vero in modalità RPC contro un finto Inkwell (test/mock-inkwell.mjs)
+npm run e2e:loop  # lo stesso, con un finto Inkwell che va in loop: avviso, interruzione, richiesta della risposta
 npm run typecheck
 ```
 

@@ -69,6 +69,27 @@ createServer((req, res) => {
 		else if (last.role === "user" && u.startsWith("FETCH:")) tool("web_fetch", { url: u.slice(6).trim() });
 		else if (last.role === "user" && u.startsWith("DELEGATE:")) tool("delegate", { task: u.slice(9).trim() });
 		else if (last.role === "user" && u.startsWith("SEARCH:")) tool("corpus_search", { query: u.slice(7).trim() });
+		else if (last.role === "user" && u.startsWith("LOOP:")) {
+			// a thinking loop, streamed slowly like a model: Inkpen should warn, then stop it
+			const piece = "Wait, let me re-check the parser: the token after the header switches the mode, so the test should pass. ";
+			let k = 0;
+			const timer = setInterval(() => {
+				if (res.destroyed || k >= 200) {
+					clearInterval(timer);
+					if (!res.destroyed) {
+						send({ content: "fine del loop" });
+						send({}, "length");
+						res.end("data: [DONE]\n\n");
+					}
+					return;
+				}
+				if (k === 0) send({ role: "assistant", reasoning_content: piece });
+				else send({ reasoning_content: piece });
+				k++;
+			}, 10);
+			res.on("close", () => clearInterval(timer));
+			return;
+		}
 		else {
 			send({ role: "assistant", content: `ok. ${"riempitivo ".repeat(Number(process.env.MOCK_FILL ?? 150))}` });
 			send({}, "stop");
