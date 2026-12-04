@@ -1,6 +1,6 @@
 {
   "name": "inkpen",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "pi extension for Inkwell: cache-preserving compaction, speed budget, /btw, delegate, saved rules, corpus search, clean web pages",
   "type": "module",
   "license": "MIT",

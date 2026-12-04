@@ -3,8 +3,8 @@
  *
  * Every generated token reads the KV of the global-attention layers, so the time per token grows linearly with
  * the tokens in the context: t(n) = a + b·n. Two or more measured runs (e.g. 32K and 128K) fix a and b.
- * On TELETRAN-1 (profile of 2 Dec 2026): precise 39.5 tok/s at 32K and 26.8 at 128K, i.e. about 6.7 tok/s at 1M;
- * fast 55.3 / 37.8 / 26.7 tok/s at 32K / 128K / 256K, about 9.6 tok/s at 1M.
+ * On an RTX 5060 Ti 16 GB with Inkwell 0.5 and mixed KV (4 Dec 2026): precise 39.3 / 37.6 / 32.6 tok/s at 32K / 64K /
+ * 128K, i.e. about 12 tok/s at 1M; fast 56.3 / 52.8 / 50.6 / 38.8 tok/s at 32K / 64K / 128K / 256K, about 19 at 1M.
  */
 
 import type { Mode, Profile } from "./inkwell.ts";
