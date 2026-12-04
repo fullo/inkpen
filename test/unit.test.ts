@@ -3,10 +3,10 @@ import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { completionText, inPlaceRequest, insertHead, pickHead, rulesBlock } from "../src/compaction.ts";
+import { checkpointsOf, completionText, inPlaceRequest, insertHead, markHeadEnd, pickHead, rulesBlock } from "../src/compaction.ts";
 import { chunkText, search } from "../src/corpus.ts";
 import { htmlToMarkdown, selectSections } from "../src/fetch.ts";
-import { modeOfModelId, type Profile, providerModels, rereadSeconds } from "../src/inkwell.ts";
+import { modeOfModelId, type Profile, providerModels, rereadSeconds, supportsCheckpoints } from "../src/inkwell.ts";
 import { decodeAt, decodeLine, tokensForSpeed } from "../src/speed.ts";
 
 // measures from inkwell-profile.json on TELETRAN-1 (2 Dec 2026), KV "mix"
@@ -132,4 +132,29 @@ test("corpus search finds passages with file and line", () => {
 	assert.ok(files.some((f) => f.endsWith("1.md:4")), files.join(", "));
 	assert.ok(files.includes("lezione.vtt:1"));
 	assert.equal(chunkText("a.vtt", "WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.000\nciao")[0].text, "ciao");
+});
+
+test("checkpoint mark at the end of the head (Inkwell 0.4)", () => {
+	const payload = {
+		model: "inkling-2-mini-precise",
+		messages: [
+			{ role: "system", content: "s" },
+			{ role: "user", content: "task" },
+			{ role: "assistant", content: "", tool_calls: [{ id: "c", type: "function", function: { name: "read", arguments: "{}" } }] },
+			{ role: "tool", tool_call_id: "c", content: "book" },
+			{ role: "user", content: "next" },
+		],
+	};
+	const head = [{ role: "user" }, { role: "assistant" }, { role: "toolResult" }];
+	const marked = markHeadEnd(payload, head) as { messages: Record<string, unknown>[] };
+	assert.deepEqual(marked.messages[3].cache_control, { type: "ephemeral" });
+	assert.equal(marked.messages.filter((m) => m.cache_control).length, 1);
+	assert.equal((payload.messages[3] as Record<string, unknown>).cache_control, undefined, "input untouched");
+	// nothing after the head, or roles that do not line up: no mark
+	assert.equal(markHeadEnd({ messages: payload.messages.slice(0, 4) }, head), undefined);
+	assert.equal(markHeadEnd(payload, [{ role: "user" }, { role: "user" }]), undefined);
+	assert.deepEqual(checkpointsOf({ inkwell_checkpoints: [2393] }), [2393]);
+	assert.equal(checkpointsOf({ prompt_tokens: 3 }), undefined);
+	assert.equal(supportsCheckpoints({ side_branches: true }), true);
+	assert.equal(supportsCheckpoints(profile), false);
 });

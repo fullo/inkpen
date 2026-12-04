@@ -13,6 +13,8 @@ const profile = {
 	policy: "auto", current_mode: "precise", cached_tokens: 0, kv: "mix",
 	contexts: { precise, fast: precise * 2, ultra_fast: null },
 	models: { auto: "inkling-2-mini", fast: "inkling-2-mini-fast", precise: "inkling-2-mini-precise", ultra_fast: "inkling-2-mini-ultra-fast" },
+	// Inkwell 0.4 checkpoints (MOCK_CHECKPOINTS=0: an older server)
+	...(process.env.MOCK_CHECKPOINTS === "0" ? {} : { side_branches: true, checkpoints: { max_marks: 4, ram_states: 4 } }),
 	measured: { precise: { runs: [ { ctx: 32768, kv: "mix", prefill: 256, decode: 39.5 }, { ctx: 131072, kv: "mix", prefill: 192, decode: 26.8 } ] } },
 };
 
@@ -42,6 +44,10 @@ createServer((req, res) => {
 		const last = msgs[msgs.length - 1];
 		const lastUser = [...msgs].reverse().find((m) => m.role === "user");
 		const usage = { prompt_tokens: promptTokens, completion_tokens: 20, total_tokens: promptTokens + 20, prompt_tokens_details: { cached_tokens: cached } };
+		if (profile.side_branches) {
+			// one restorable state per mark, at a fake token position
+			usage.inkwell_checkpoints = msgs.flatMap((m, k) => (m.cache_control ? [Math.floor(JSON.stringify(msgs.slice(0, k + 1)).length / 4)] : []));
+		}
 
 		if (!body.stream) {
 			const q = text(last.content);

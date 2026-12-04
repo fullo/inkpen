@@ -78,7 +78,8 @@ itself.
 Use it when a task means reading a lot *once* and only the conclusions matter. Do not use it for small lookups
 (`corpus_search` is cheaper) or for edits (the delegated session is read-only). It has a cost on Inkwell: the
 delegated session replaces the main conversation in the GPU cache, and the next main turn reloads it from the disk
-cache (about a second when a checkpoint exists, a full re-read otherwise).
+cache (about a second when a checkpoint exists, a full re-read otherwise). Inkwell 0.4 keeps up to four states in
+memory, so a short delegated task usually leaves the main one in place; a long one can still push it out.
 
 ## Install
 
@@ -119,9 +120,13 @@ prompt makes it read everything again. In practice:
 
 ## Limits
 
-- The opening stays cached after a compaction only if Inkwell has a checkpoint at that point. Inkwell saves
-  checkpoints at message boundaries of long prompts (at least 4,096 tokens apart, the last eight of each prompt),
-  so the reuse is usually up to the last checkpoint inside the opening, not always all of it.
+- With Inkwell 0.4 or later, Inkpen marks the end of the opening with `cache_control`, so Inkwell keeps a
+  restorable state there and the prompt after a compaction is read from the opening on; `/btw`, the in-place
+  summary and `delegate` no longer evict the main conversation (`side_branches`). `/inkpen` shows whether
+  Inkwell confirmed the checkpoint.
+- With older Inkwell versions there are no marks: the opening stays cached after a compaction only if Inkwell
+  happens to have a checkpoint at that point, and the main turn after a `/btw` or a summary reads the whole
+  prompt again (measured: about 25 s at 5-6K tokens).
 - The in-place summary works on Inkwell (and on any OpenAI-compatible server). With other providers Inkpen uses
   pi's summary, still keeping the opening and the rules.
 - The speed budget needs at least two measured context lengths in the profile for the mode in use.

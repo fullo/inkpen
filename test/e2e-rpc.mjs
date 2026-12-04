@@ -81,7 +81,8 @@ assert.ok(found, "corpus_search result with file:line");
 const btwIdx = reqs.findIndex((r) => r.stream === false && text(r.messages.at(-1).content).includes("A side question"));
 assert.ok(btwIdx > 0, "/btw request sent");
 const btw = reqs[btwIdx];
-assert.deepEqual(btw.messages.slice(0, reqs[btwIdx - 1].messages.length), reqs[btwIdx - 1].messages, "/btw extends the cached request");
+assert.deepEqual(btw.messages.slice(0, reqs[btwIdx - 1].messages.length), reqs[btwIdx - 1].messages.map((m) => { const { cache_control, ...rest } = m; return rest; }), "/btw extends the cached request");
+assert.ok(btw.messages.every((m) => !m.cache_control), "no marks in /btw");
 assert.equal(btw.messages.at(-2).role, "assistant", "/btw sees the last answer");
 assert.ok(!reqs.slice(btwIdx + 1).some((r) => r.messages.some((m) => text(m.content ?? "").includes("qual è la regola"))), "/btw stays out of the conversation");
 
@@ -98,7 +99,8 @@ const summaries = reqs.map((r, i) => [r, i]).filter(([r]) => r.stream === false 
 assert.ok(summaries.length >= 1, "at least one in-place summary");
 for (const [s, i] of summaries) {
 	const prev = reqs[i - 1];
-	assert.deepEqual(s.messages.slice(0, -1), prev.messages, "summary request = previous request + one message");
+	assert.deepEqual(s.messages.slice(0, -1), prev.messages.map((m) => { const { cache_control, ...rest } = m; return rest; }), "summary request = previous request (without marks) + one message");
+	assert.ok(s.messages.every((m) => !m.cache_control), "no marks in side requests");
 	assert.deepEqual(s.tools, prev.tools);
 	assert.equal(s.reasoning_effort, prev.reasoning_effort);
 	assert.match(text(s.messages.at(-1).content), /about to be compacted/);
@@ -109,13 +111,30 @@ assert.ok(!reqs.some((r) => r.messages.some((m) => text(m.content ?? "").include
 // after compaction: [system][head verbatim][summary with the rules]...
 const after = reqs[summaries.at(-1)[1] + 1];
 assert.equal(after.messages[0].content, reqs[0].messages[0].content, "same system prompt");
-assert.deepEqual(after.messages[1], reqs[0].messages[1], "first user message kept verbatim");
+const plain = (m) => { const { cache_control, ...rest } = m; return rest; };
+assert.deepEqual(plain(after.messages[1]), plain(reqs[0].messages[1]), "first user message kept verbatim");
 const sumMsg = after.messages.find((m) => m.role === "user" && text(m.content).includes("compacted into the following summary"));
 assert.ok(sumMsg, "summary message present");
 assert.match(text(sumMsg.content), /Fixed rules[\s\S]*Tono informale/);
 assert.match(text(sumMsg.content), /riassunto del finto Inkwell/);
 const headLen = after.messages.indexOf(sumMsg) - 1;
 assert.deepEqual(after.messages.slice(0, headLen + 1), reqs[summaries.at(-1)[1] - 1].messages.slice(0, headLen + 1), "system + head identical before and after compaction: still cached");
+
+// checkpoints (Inkwell 0.4): one mark, at the end of the head; none in delegated sessions
+const marks = (r) => r.messages.flatMap((m, k) => (m.cache_control ? [k] : []));
+if (process.env.MOCK_CHECKPOINTS === "0") {
+	assert.ok(reqs.every((r) => marks(r).length === 0), "no marks for a server without checkpoints");
+} else {
+	assert.ok(reqs.every((r) => marks(r).length <= 1), "at most one mark per request");
+	assert.deepEqual(marks(after), [headLen], "after compaction the mark closes the head, right before the summary");
+	assert.deepEqual(marks(reqs[summaries.at(-1)[1] - 1]), [headLen], "the same head end was marked before the compaction");
+	const firstSummary = summaries[0][1];
+	assert.ok(reqs.slice(1, firstSummary).some((r) => r.stream !== false && marks(r).length === 1), "head marked before the first compaction");
+	const afterFirst = reqs[firstSummary + 1];
+	const firstHeadEnd = afterFirst.messages.findIndex((m) => m.role === "user" && text(m.content).includes("compacted into the following summary")) - 1;
+	assert.deepEqual(marks(reqs[firstSummary - 1]), [firstHeadEnd], "the head marked before the first compaction is the head it kept");
+	assert.equal(marks(childReq).length, 0, "no marks from the delegated session");
+}
 
 const sessFile = readdirSync(join(work, "sess"), { recursive: true }).find((f) => String(f).endsWith(".jsonl"));
 const entries = readFileSync(join(work, "sess", String(sessFile)), "utf8").trim().split("\n").map((l) => JSON.parse(l));
