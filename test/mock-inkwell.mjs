@@ -69,8 +69,32 @@ createServer((req, res) => {
 		else if (last.role === "user" && u.startsWith("FETCH:")) tool("web_fetch", { url: u.slice(6).trim() });
 		else if (last.role === "user" && u.startsWith("DELEGATE:")) tool("delegate", { task: u.slice(9).trim() });
 		else if (last.role === "user" && u.startsWith("SEARCH:")) tool("corpus_search", { query: u.slice(7).trim() });
+		else if (last.role === "user" && (u.startsWith("LOOP:") || u.startsWith("REPEAT:"))) {
+			// LOOP: a thinking loop; REPEAT: an answer that repeats itself (seen with the real model on 4/12)
+			const field = u.startsWith("LOOP:") ? "reasoning_content" : "content";
+			// streamed slowly like a model: Inkpen should warn, then stop it
+			const piece = "Wait, let me re-check the parser: the token after the header switches the mode, so the test should pass. ";
+			let k = 0;
+			const timer = setInterval(() => {
+				if (res.destroyed || k >= 200) {
+					clearInterval(timer);
+					if (!res.destroyed) {
+						send({ content: "fine del loop" });
+						send({}, "length");
+						res.end("data: [DONE]\n\n");
+					}
+					return;
+				}
+				if (k === 0) send({ role: "assistant", [field]: piece });
+				else send({ [field]: piece });
+				k++;
+			}, 10);
+			res.on("close", () => clearInterval(timer));
+			return;
+		}
 		else {
-			send({ role: "assistant", content: `ok. ${"riempitivo ".repeat(Number(process.env.MOCK_FILL ?? 150))}` });
+			// filler of distinct 10-letter words: as long as before, but not a repetition for Inkpen's loop watch
+			send({ role: "assistant", content: `ok. ${Array.from({ length: Number(process.env.MOCK_FILL ?? 150) }, (_, i) => `${((i + 1) * 7919).toString(36).padStart(10, "r")} `).join("")}` });
 			send({}, "stop");
 		}
 		res.write(`data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", choices: [], usage })}\n\n`);
