@@ -2,7 +2,8 @@
  * Thinking loops: Inkling-2-Mini sometimes keeps repeating the same reasoning (its model card says so, especially
  * while debugging code). Two watchers, with no model calls:
  *
- *  - ThinkingWatch reads the thinking while it streams and finds a phrase (a run of words) that keeps coming back;
+ *  - ThinkingWatch reads the thinking (or, with twice the repeats, the answer) while it streams and finds a phrase
+ *    (a run of words) that keeps coming back;
  *  - RepeatedCalls finds the same tool called with the same arguments several times in a row.
  *
  * The policy (decided by the user): the first time a repetition is seen, warn and let the model go on; if the same
@@ -184,6 +185,10 @@ function stableJson(v: unknown): string {
 /** What the model is told when a loop is cut. */
 export const LOOP_NUDGE =
 	"Your reasoning was going round in circles and was stopped: it kept repeating the same steps. Do not check the same thing again. Answer now with what you already know, in a few sentences; if something is still uncertain, say what, and name the one step that would settle it.";
+
+/** What the model is told when its answer keeps repeating the same text. */
+export const ANSWER_NUDGE =
+	"Your answer was stopped because it kept repeating the same text. Do not write it again. Finish the answer in a few sentences: say what is done and what is left, if anything.";
 
 /** Counters for /inkpen loops and the log. */
 export interface LoopStats {

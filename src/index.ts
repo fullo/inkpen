@@ -32,7 +32,7 @@ import {
 } from "./compaction.ts";
 import { search } from "./corpus.ts";
 import { appendFileSync } from "node:fs";
-import { DEFAULT_WATCH, LOOP_NUDGE, newStats, RepeatedCalls, statsReport, ThinkingWatch } from "./loops.ts";
+import { ANSWER_NUDGE, DEFAULT_WATCH, LOOP_NUDGE, newStats, RepeatedCalls, statsReport, ThinkingWatch } from "./loops.ts";
 import { fetchPage } from "./fetch.ts";
 import { assistantAsOpenAI, BTW_INSTRUCTION, runDelegate } from "./side.ts";
 import { decodeAt, decodeLine, tokensForSpeed } from "./speed.ts";
@@ -613,11 +613,14 @@ export default async function inkpen(pi: ExtensionAPI) {
 		words: Number(process.env.INKPEN_LOOP_WORDS ?? DEFAULT_WATCH.words),
 		repeats: Number(process.env.INKPEN_LOOP_REPEATS ?? DEFAULT_WATCH.repeats),
 	});
+	// the answer: twice the repeats (a table or a list may repeat on purpose) and no compressibility check (code
+	// and tables compress well without being loops)
+	const answerWatch = new ThinkingWatch({ ...watch.opt, repeats: watch.opt.repeats * 2, window: 0 });
 	const calls = new RepeatedCalls(3);
 	const loopStats = newStats();
 	let thinkingChars = 0;
 	let stopped = false;
-	let nudgePending = false;
+	let nudgePending: string | undefined;
 	const loopEvent = (ctx: ExtensionContext, kind: string, detail: Record<string, unknown>, text: string, level: "info" | "warning") => {
 		if (ctx.hasUI) ctx.ui.notify(text, level);
 		if (LOOP_LOG) {
@@ -633,6 +636,7 @@ export default async function inkpen(pi: ExtensionAPI) {
 	pi.on("message_start", async (e, _ctx) => {
 		if (e.message.role === "assistant") {
 			watch.startMessage();
+			answerWatch.startMessage();
 			thinkingChars = 0;
 			stopped = false;
 		} else if (e.message.role === "user") {
@@ -642,18 +646,22 @@ export default async function inkpen(pi: ExtensionAPI) {
 
 	pi.on("message_update", async (e, ctx) => {
 		const ev = e.assistantMessageEvent as { type: string; delta?: string };
-		if (!LOOP_WATCH || ev.type !== "thinking_delta" || !ev.delta || stopped) return;
-		thinkingChars += ev.delta.length;
-		const v = watch.push(ev.delta);
+		if (!LOOP_WATCH || !ev.delta || stopped) return;
+		const thinking = ev.type === "thinking_delta";
+		if (!thinking && ev.type !== "text_delta") return;
+		if (thinking) thinkingChars += ev.delta.length;
+		const w = thinking ? watch : answerWatch;
+		const part = thinking ? "thinking" : "answer";
+		const v = w.push(ev.delta);
 		if (v.action === "warn") {
 			loopStats.warnings++;
-			loopEvent(ctx, "warn", { phrase: v.phrase, count: v.count, why: v.why }, `Inkpen: the thinking is repeating itself ("${short(v.phrase)}", ${v.count} times). Letting it go on; if the same repetition comes back, Inkpen stops it and asks for the answer.`, "warning");
+			loopEvent(ctx, "warn", { part, phrase: v.phrase, count: v.count, why: v.why }, `Inkpen: the ${part} is repeating itself ("${short(v.phrase)}", ${v.count} times). Letting it go on; if the same repetition comes back, Inkpen stops it.`, "warning");
 		} else if (v.action === "act") {
 			loopStats.stops++;
 			stopped = true;
-			nudgePending = true;
-			watch.forget();
-			loopEvent(ctx, "stop", { phrase: v.phrase, count: v.count, why: v.why, thinkingChars }, `Inkpen: the same repetition came back after the warning ("${short(v.phrase)}", ${v.count} times). Stopping the thinking and asking for the answer.`, "warning");
+			nudgePending = thinking ? LOOP_NUDGE : ANSWER_NUDGE;
+			w.forget();
+			loopEvent(ctx, "stop", { part, phrase: v.phrase, count: v.count, why: v.why, thinkingChars }, `Inkpen: the same repetition came back after the warning ("${short(v.phrase)}", ${v.count} times). Stopping the ${part} and asking the model to finish.`, "warning");
 			ctx.abort();
 		}
 	});
@@ -670,8 +678,9 @@ export default async function inkpen(pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_end", async (_e, ctx) => {
-		if (!nudgePending) return;
-		nudgePending = false;
+		const nudge = nudgePending;
+		if (!nudge) return;
+		nudgePending = undefined;
 		// the thinking level stays as it is: Inkwell writes it before the first message, so changing it would
 		// make the whole conversation be read again
 		// an aborted run does not take queued follow-ups: wait until pi is idle, then start a new turn
@@ -679,7 +688,7 @@ export default async function inkpen(pi: ExtensionAPI) {
 		const timer = setInterval(() => {
 			if (ctx.isIdle()) {
 				clearInterval(timer);
-				pi.sendUserMessage(LOOP_NUDGE);
+				pi.sendUserMessage(nudge);
 			} else if (Date.now() - started > 10000) {
 				clearInterval(timer);
 				if (ctx.hasUI) ctx.ui.notify("Inkpen: the loop was stopped; ask for the answer when ready.", "warning");
