@@ -11,6 +11,10 @@
  *   replies/Mn.md    other messages from the master (new step, correction); injected the same way
  *   delivery.json    the final report in a fixed format (tool deliver)
  *
+ * Issue mode (INKPEN_SUPERVISOR_ISSUE="owner/repo#n", needs the GitHub CLI `gh` logged in): questions and the
+ * delivery are also posted as comments on that issue, and every 20 s the issue is read for new comments that start
+ * with "REPLY Hn" or "MASTER"; they are dropped into replies/ and injected like the files above. No model involved.
+ *
  * Rules without a model (from the paper's filter): a tool error, the same tool call three times in a row, the end
  * of a run and a delivery are written to events.jsonl; nothing else is. The master reads only those lines.
  */
@@ -19,6 +23,7 @@ import { Type } from "typebox";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { isAbsolute, join } from "node:path";
+import { execFile } from "node:child_process";
 
 const LOOP_REPEATS = 3;
 
@@ -42,6 +47,47 @@ export default function supervisor(pi: ExtensionAPI) {
 		writeFileSync(path + ".tmp", text);
 		renameSync(path + ".tmp", path);
 	};
+	const issue = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(process.env.INKPEN_SUPERVISOR_ISSUE ?? "");
+	const gh = (args: string[]) =>
+		new Promise<string>((res, rej) => execFile("gh", args, { maxBuffer: 1 << 24 }, (e, out) => (e ? rej(e) : res(out))));
+	const comment = async (body: string) => {
+		if (!issue) return;
+		try {
+			await gh(["api", `repos/${issue[1]}/issues/${issue[2]}/comments`, "-f", `body=${body}`]);
+		} catch (e) {
+			event({ ev: "supervisor_error", error: `comment: ${String(e).slice(0, 200)}` });
+		}
+	};
+	if (issue) {
+		const seenFile = join(dir, "seen-comments.json");
+		const seen = new Set<number>(existsSync(seenFile) ? JSON.parse(readFileSync(seenFile, "utf8")) : []);
+		let first = !existsSync(seenFile);
+		let mCount = readdirSync(join(dir, "replies")).filter((f) => /^M\d+\.md/.test(f)).length;
+		const poll = async () => {
+			try {
+				const out = await gh(["api", `repos/${issue[1]}/issues/${issue[2]}/comments?per_page=100`]);
+				for (const c of JSON.parse(out) as { id: number; body: string }[]) {
+					if (seen.has(c.id)) continue;
+					seen.add(c.id);
+					if (first) continue; // comments that existed before this session are history, not new answers
+					const body = (c.body ?? "").trim();
+					const r = /^REPLY H(\d+)\b/.exec(body);
+					const name = r ? `R${r[1]}.md` : /^MASTER\b/.test(body) ? `M${++mCount}.md` : null;
+					if (!name) continue;
+					atomic(join(dir, "replies", name), body.replace(/^REPLY H\d+\s*|^MASTER\s*/, "") + "\n");
+					event({ ev: "issue_comment", file: name, id: c.id });
+				}
+				first = false;
+				writeFileSync(seenFile, JSON.stringify([...seen]));
+				pump();
+			} catch (e) {
+				event({ ev: "supervisor_error", error: `poll: ${String(e).slice(0, 200)}` });
+			}
+		};
+		poll();
+		setInterval(poll, 20000).unref();
+	}
+
 	// question numbers continue after a restart
 	for (const f of readdirSync(join(dir, "help"))) {
 		const m = /^H(\d+)\.md$/.exec(f);
@@ -142,13 +188,14 @@ export default function supervisor(pi: ExtensionAPI) {
 			blocked: Type.Boolean({ description: "true if you cannot continue without the answer" }),
 		}),
 		async execute(_id, p) {
-			if (st.pending) return { content: [{ type: "text", text: `${st.pending} is still waiting for an answer. Do not ask again: continue other work or end your turn.` }], details: {} };
+			if (st.pending) return { content: [{ type: "text", text: `${st.pending} is still waiting for an answer. Do not ask again: continue other work or end your turn.` }], details: {} as { id?: string } };
 			const id = `H${++st.asked}`;
 			atomic(join(dir, "help", `${id}.md`), `HELP ${id}\nCurrent step: ${p.step}\nSpecific question: ${p.question}\nTried / relevant evidence: ${p.tried}\nBlocked: ${p.blocked ? "yes" : "no"}\n`);
 			st.pending = id;
+			await comment(`HELP ${id}\nCurrent step: ${p.step}\nSpecific question: ${p.question}\nTried / relevant evidence: ${p.tried}\nBlocked: ${p.blocked ? "yes" : "no"}`);
 			event({ ev: "help", id, blocked: p.blocked, question: p.question.slice(0, 200) });
 			save();
-			return { content: [{ type: "text", text: `${id} sent. ${p.blocked ? "End your turn now; the answer will arrive as REPLY " + id + "." : "Keep working; the answer will arrive as REPLY " + id + "."} Do not poll or resend.` }], details: { id } };
+			return { content: [{ type: "text", text: `${id} sent. ${p.blocked ? "End your turn now; the answer will arrive as REPLY " + id + "." : "Keep working; the answer will arrive as REPLY " + id + "."} Do not poll or resend.` }], details: { id } as { id?: string } };
 		},
 	});
 
@@ -169,6 +216,7 @@ export default function supervisor(pi: ExtensionAPI) {
 			const checks = Array.isArray(p.checks) ? p.checks.join("\n") : p.checks;
 			atomic(join(dir, "delivery.json"), JSON.stringify({ ...p, checks, at: now(), turns: st.turns, toolCalls: st.toolCalls, errors: st.errors, loops: st.loops, contextTokens: st.contextTokens }, null, 1));
 			st.delivered = true;
+			await comment(`DELIVERY\nStatus: ${p.status}\nSummary: ${p.summary}\nFiles: ${p.files.join(", ")}\nChecks: ${checks}\nDoubts: ${p.doubts || "none"}`);
 			event({ ev: "delivered", status: p.status, files: p.files.length });
 			save();
 			return { content: [{ type: "text", text: "Delivered. The supervisor will verify it. End your turn." }], details: {} };

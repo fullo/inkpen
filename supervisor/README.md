@@ -79,3 +79,14 @@ Differenze rispetto all'originale: "Codex" sostituito dal master; la casella di 
 
 Nota: Inkpen ha già `src/loops.ts` (RepeatedCalls: stessa chiamata ripetuta, avviso e poi azione). Qui il ciclo viene
 solo registrato per il master; se la prova va bene, conviene riusare RepeatedCalls invece di un secondo contatore.
+
+## Modo issue (prova 2, repository fullo/annepro2-configurator)
+
+Il dialogo passa dalle issue di GitHub (regole in PROTOCOL.md di quel repository).
+
+- pi: avviare con `INKPEN_SUPERVISOR_DIR=<cartella>` e `INKPEN_SUPERVISOR_ISSUE=fullo/annepro2-configurator#<n>`.
+  `ask_supervisor` e `deliver` scrivono anche un commento (`HELP Hn`, `DELIVERY`); ogni 20 s l'estensione legge i
+  commenti nuovi che iniziano con `REPLY Hn` o `MASTER` e li inserisce nella sessione. Serve `gh` autenticato.
+- master: `node wait-gh.mjs fullo/annepro2-configurator <n> --task <cartella>` resta fermo senza modello e si
+  sveglia solo per HELP, DELIVERY, una pull request nuova che chiude l'issue, la fine della CI su quella pull request,
+  o eventi locali (ciclo, errore, fine turno). Risposta: `gh issue comment <n> --body "REPLY H1 ..."`.
