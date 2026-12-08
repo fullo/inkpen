@@ -162,11 +162,12 @@ export default function supervisor(pi: ExtensionAPI) {
 			status: Type.Union([Type.Literal("done"), Type.Literal("blocked")]),
 			summary: Type.String({ description: "At most 5 sentences: what was done" }),
 			files: Type.Array(Type.String(), { description: "Files created or changed, relative paths" }),
-			checks: Type.String({ description: "How the supervisor can verify the result (commands, files)" }),
+			checks: Type.Union([Type.String(), Type.Array(Type.String())], { description: "How the supervisor can verify the result (commands, files)" }),
 			doubts: Type.String({ description: "Open doubts or limits; empty if none" }),
 		}),
 		async execute(_id, p) {
-			atomic(join(dir, "delivery.json"), JSON.stringify({ ...p, at: now(), turns: st.turns, toolCalls: st.toolCalls, errors: st.errors, loops: st.loops, contextTokens: st.contextTokens }, null, 1));
+			const checks = Array.isArray(p.checks) ? p.checks.join("\n") : p.checks;
+			atomic(join(dir, "delivery.json"), JSON.stringify({ ...p, checks, at: now(), turns: st.turns, toolCalls: st.toolCalls, errors: st.errors, loops: st.loops, contextTokens: st.contextTokens }, null, 1));
 			st.delivered = true;
 			event({ ev: "delivered", status: p.status, files: p.files.length });
 			save();
