@@ -4,7 +4,7 @@
 // Usage: node wait-gh.mjs <owner/repo> <issue> [--task <task-folder>] [--timeout-s 1200] [--every-s 30]
 // Wakes on: a new issue comment starting with HELP or DELIVERY; a new pull request that says "Closes #<issue>";
 // a new commit on that pull request whose CI finished (all check runs completed); and, with --task, the local
-// events loop, tool_error and settled written by the pi extension. Exit 0 = something to look at, 3 = timeout.
+// events loop and settled written by the pi extension (tool errors do not wake the master: they are counted in status.json). Exit 0 = something to look at, 3 = timeout.
 // State (what was already printed) is kept in <task-folder or cwd>/.wait-gh-<issue>.json.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, statSync } from "node:fs";
@@ -49,7 +49,7 @@ function check() {
 			if (end >= 0) {
 				st.evOffset += Buffer.byteLength(chunk.slice(0, end + 1));
 				for (const l of chunk.slice(0, end).split("\n")) {
-					try { const e = JSON.parse(l); if (["loop", "tool_error", "settled", "pi_exit", "supervisor_error"].includes(e.ev)) out.push(`local ${l}`); } catch {}
+					try { const e = JSON.parse(l); if (["loop", "settled", "pi_exit", "supervisor_error"].includes(e.ev)) out.push(`local ${l}`); } catch {}
 				}
 			}
 		}
