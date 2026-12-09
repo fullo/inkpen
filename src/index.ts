@@ -34,6 +34,7 @@ import { search } from "./corpus.ts";
 import { appendFileSync } from "node:fs";
 import { ANSWER_NUDGE, DEFAULT_WATCH, LOOP_NUDGE, newStats, RepeatedCalls, statsReport, ThinkingWatch } from "./loops.ts";
 import { fetchPage } from "./fetch.ts";
+import { feedback, UnreadableCalls, unreadableError } from "./unreadable.ts";
 import { assistantAsOpenAI, BTW_INSTRUCTION, runDelegate } from "./side.ts";
 import { decodeAt, decodeLine, tokensForSpeed } from "./speed.ts";
 import {
@@ -711,6 +712,39 @@ export default async function inkpen(pi: ExtensionAPI) {
 			};
 		}
 		return undefined;
+	});
+
+	// --- tool calls Inkwell could not read: show the model what it wrote, instead of pi's blind retry ----------
+	// (see src/unreadable.ts). INKPEN_UNREADABLE_LIMIT=0 leaves these errors to pi.
+	const unreadable = new UnreadableCalls(Number(process.env.INKPEN_UNREADABLE_LIMIT ?? 3));
+	let unreadableNote: string | undefined;
+
+	pi.on("message_end", async (e, ctx) => {
+		const m = e.message as { role: string; stopReason?: string; errorMessage?: string; content?: unknown[] };
+		if (!unreadable.push(m)) return undefined;
+		const error = unreadableError(m) as string;
+		unreadableNote = feedback(error);
+		loopEvent(ctx, "unreadable-call", { error: short(error) }, "Inkpen: Inkwell could not read a tool call; showing the model what it wrote and asking it to write the call again.", "warning");
+		// pi leaves error messages out of the model's context and may retry them blindly: end this one normally,
+		// and the note added at turn_end tells the model what went wrong
+		return {
+			message: {
+				...(e.message as object),
+				stopReason: "stop",
+				errorMessage: undefined,
+				content: [...(m.content ?? []), { type: "text", text: "(tool call not readable: not run)" }],
+			} as typeof e.message,
+		};
+	});
+
+	pi.on("turn_end", async (e) => {
+		const note = unreadableNote;
+		if (!note) return undefined;
+		unreadableNote = undefined;
+		return {
+			entries: [...e.entries, { type: "custom_message" as const, customType: "inkpen-unreadable-call", content: note, display: true }],
+			continue: true,
+		};
 	});
 
 	pi.on("turn_end", async (_e, ctx) => updateStatus(ctx));

@@ -19,7 +19,8 @@
     "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "e2e": "node test/e2e-rpc.mjs",
-    "e2e:loop": "node test/e2e-loop.mjs"
+    "e2e:loop": "node test/e2e-loop.mjs",
+    "e2e:unreadable": "node test/e2e-unreadable.mjs"
   },
   "dependencies": {
     "@mozilla/readability": "^0.6.0",

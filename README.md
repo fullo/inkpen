@@ -40,6 +40,7 @@ compaction that does not throw the cache away.
 | **`/btw`** | A side question about the conversation. The request is the cached conversation plus the question, so Inkwell reads only the question; the answer is shown but never added to the history. |
 | **`delegate`** | A tool that runs a reading task in a separate, short-lived pi session (read-only tools) and returns only a compact report with `file:line` sources. |
 | **Loop watch** | Inkling-2-Mini sometimes keeps repeating the same reasoning, especially while debugging code (its model card says so). Inkpen reads the thinking while it streams and looks for a phrase of 12 words that keeps coming back, or for recent thinking that compresses far too well (a loop that rewords itself a little). The answer is watched too, with twice the repeats, because a table or a list may repeat on purpose. The first time, it only warns. If the same repetition comes back after the warning, it stops the answer and asks the model to answer with what it already knows. The thinking level does not change, so Inkwell keeps its cache. The same rule applies to tool calls: the third identical call in a row (same tool, same arguments) gets a warning, the next one is blocked. `/inkpen loops` shows the counters. |
+| **Unreadable tool calls** | From the next Inkwell release (fullo/inkwell#37), a tool call whose JSON Inkwell cannot read ends the request with an error that carries the raw text. pi leaves error messages out of the model's context, and retries them only when the error text happens to match its network-error words (in the second Anne Pro 2 test run, 13 of 14 such errors were retried only because the raw text held `"timeout"`). Either way the model never sees its mistake. Inkpen ends that message normally and adds a short note before the next turn: what was wrong, the raw text (first 1000 and last 500 characters) and the expected shape, `{"name": ..., "arguments": {...}}`. After 3 unreadable calls in a row the error is left to pi. |
 | **Meter** | Footer: mode, context used, cache hits of the last request, generation speed at this context, cost of a full re-read. `/inkpen` shows the details. Warns before changes that make Inkwell read everything again (thinking level, mode). |
 
 ## `/btw` and `delegate`: when to use them
@@ -105,6 +106,7 @@ warming requests would only keep the GPU busy).
 | `INKPEN_LOOP_WATCH` | on | `off` turns the loop watch off |
 | `INKPEN_LOOP_WORDS`, `INKPEN_LOOP_REPEATS` | `12`, `5` | a phrase of this many words, seen this many times, is a repetition |
 | `INKPEN_LOOP_LOG` | none | JSONL file with one line per warning, stop, blocked call and answer cut at `max_tokens` |
+| `INKPEN_UNREADABLE_LIMIT` | `3` | unreadable tool calls in a row that get a note; `0` leaves them to pi |
 
 ## How to build the context
 
@@ -145,6 +147,7 @@ npm install
 npm test          # unit tests
 npm run e2e       # real pi in RPC mode against a mock Inkwell (test/mock-inkwell.mjs)
 npm run e2e:loop  # the same, with a mock Inkwell whose thinking loops: warning, stop, request for the answer
+npm run e2e:unreadable  # the same, with a mock Inkwell that cannot read the first tool call: one note, no blind retry
 npm run typecheck
 ```
 

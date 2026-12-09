@@ -40,6 +40,7 @@ quando servono, e una compattazione che non butta via la cache.
 | **`/btw`** | Una domanda a lato sulla conversazione. La richiesta è la conversazione in cache più la domanda, quindi Inkwell legge solo la domanda; la risposta si vede ma non entra nella storia. |
 | **`delegate`** | Uno strumento che fa svolgere un compito di lettura a una sessione pi separata e breve (strumenti di sola lettura) e restituisce solo un resoconto compatto con le fonti `file:riga`. |
 | **Sentinella dei loop** | Inkling-2-Mini a volte continua a ripetere lo stesso ragionamento, soprattutto quando fa il debug di codice (lo dice la sua model card). Inkpen legge il ragionamento mentre arriva e cerca una frase di 12 parole che continua a tornare, oppure un ragionamento recente che si comprime troppo bene (un loop che cambia un po' le parole). Anche la risposta viene controllata, con il doppio delle ripetizioni, perché una tabella o un elenco possono ripetersi apposta. La prima volta avvisa e basta. Se dopo l'avviso torna la stessa ripetizione, interrompe la risposta e chiede al modello di rispondere con quello che sa già. Il livello di ragionamento non cambia, così Inkwell tiene la cache. La stessa regola vale per gli strumenti: la terza chiamata identica di fila (stesso strumento, stessi argomenti) riceve un avviso, la successiva viene bloccata. `/inkpen loops` mostra i contatori. |
+| **Chiamate illeggibili** | Dalla prossima versione di Inkwell (fullo/inkwell#37), una chiamata a uno strumento il cui JSON Inkwell non riesce a leggere chiude la richiesta con un errore che contiene il testo grezzo. pi tiene i messaggi di errore fuori dal contesto del modello, e li ritenta solo quando il testo dell'errore contiene per caso le sue parole da errore di rete (nella seconda prova Anne Pro 2, 13 errori su 14 sono stati ritentati solo perché il testo grezzo conteneva `"timeout"`). In tutti e due i casi il modello non vede il suo errore. Inkpen chiude quel messaggio in modo normale e aggiunge una breve nota prima del turno successivo: cosa non andava, il testo grezzo (primi 1000 e ultimi 500 caratteri) e la forma attesa, `{"name": ..., "arguments": {...}}`. Dopo 3 chiamate illeggibili di fila l'errore torna a pi. |
 | **Contatore** | Nel piè di pagina: modalità, contesto usato, cache dell'ultima richiesta, velocità di generazione a questo contesto, costo di una rilettura completa. `/inkpen` mostra i dettagli. Avvisa prima dei cambi che costringono Inkwell a rileggere tutto (livello di ragionamento, modalità). |
 
 ## `/btw` e `delegate`: quando usarli
@@ -106,6 +107,7 @@ scade, e le richieste di riscaldamento terrebbero solo occupata la GPU).
 | `INKPEN_LOOP_WATCH` | attiva | `off` spegne la sentinella dei loop |
 | `INKPEN_LOOP_WORDS`, `INKPEN_LOOP_REPEATS` | `12`, `5` | una frase di tante parole, vista tante volte, è una ripetizione |
 | `INKPEN_LOOP_LOG` | nessuno | file JSONL con una riga per ogni avviso, interruzione, chiamata bloccata e risposta tagliata a `max_tokens` |
+| `INKPEN_UNREADABLE_LIMIT` | `3` | chiamate illeggibili di fila che ricevono una nota; `0` le lascia a pi |
 
 ## Come costruire il contesto
 
@@ -148,6 +150,7 @@ npm install
 npm test          # test di unità
 npm run e2e       # pi vero in modalità RPC contro un finto Inkwell (test/mock-inkwell.mjs)
 npm run e2e:loop  # lo stesso, con un finto Inkwell che va in loop: avviso, interruzione, richiesta della risposta
+npm run e2e:unreadable  # lo stesso, con un finto Inkwell che non riesce a leggere la prima chiamata: una nota, nessun nuovo tentativo alla cieca
 npm run typecheck
 ```
 
