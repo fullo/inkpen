@@ -40,7 +40,7 @@ compaction that does not throw the cache away.
 | **`web_fetch`** | A web page as Markdown (main content only, via Firefox's Readability), optionally cut to the sections matching a query. No model call. |
 | **`/btw`** | A side question about the conversation. The request is the cached conversation plus the question, so Inkwell reads only the question; the answer is shown but never added to the history. |
 | **`delegate`** | A tool that runs a reading task in a separate, short-lived pi session (read-only tools) and returns only a compact report with `file:line` sources. |
-| **Loop watch** | Inkling-2-Mini sometimes keeps repeating the same reasoning, especially while debugging code (its model card says so). Inkpen reads the thinking while it streams and looks for a phrase of 12 words that keeps coming back, or for recent thinking that compresses far too well (a loop that rewords itself a little). The answer is watched too, with twice the repeats, because a table or a list may repeat on purpose. The first time, it only warns. If the same repetition comes back after the warning, it stops the answer and asks the model to answer with what it already knows. The thinking level does not change, so Inkwell keeps its cache. The same rule applies to tool calls: the third identical call in a row (same tool, same arguments) gets a warning, the next one is blocked. `/inkpen loops` shows the counters. |
+| **Loop watch** | Inkling-2-Mini sometimes keeps repeating the same reasoning, especially while debugging code (its model card says so). Inkpen reads the thinking while it streams and looks for a phrase of 12 words that keeps coming back, or for recent thinking that compresses far too well (a loop that rewords itself a little). The answer is watched too, with twice the repeats, because a table or a list may repeat on purpose. The first time, it only warns. If the same repetition comes back after the warning, it stops the answer and asks the model to answer with what it already knows. The thinking level does not change, so Inkwell keeps its cache. The same rule applies to tool calls: the third identical call in a row (same tool, same arguments) gets a warning, the next one is blocked. Reads with no change are watched too: after 30 reads in a row (read, grep, `sed -n`, `cat`...) without an edit, a write or a command that runs something, Inkpen warns; from 45 it blocks further reads (on 9/12 a session made 382 slightly different `sed -n` calls on one file in 20 minutes). `INKPEN_READS_WARN` / `INKPEN_READS_BLOCK` change the limits, 0 turns each off; warnings and blocks go to `INKPEN_LOOP_LOG`. `/inkpen loops` shows the counters. |
 | **Unreadable tool calls** | From the next Inkwell release (fullo/inkwell#37), a tool call whose JSON Inkwell cannot read ends the request with an error that carries the raw text. pi leaves error messages out of the model's context, and retries them only when the error text happens to match its network-error words (in the second Anne Pro 2 test run, 13 of 14 such errors were retried only because the raw text held `"timeout"`). Either way the model never sees its mistake. Inkpen ends that message normally and adds a short note before the next turn: what was wrong, the raw text (first 1000 and last 500 characters) and the expected shape, `{"name": ..., "arguments": {...}}`. After 3 unreadable calls in a row the error is left to pi. |
 | **Meter** | Footer: mode, context used, cache hits of the last request, generation speed at this context, cost of a full re-read. `/inkpen` shows the details. Warns before changes that make Inkwell read everything again (thinking level, mode). |
 
@@ -127,6 +127,33 @@ prompt makes it read everything again. In practice:
 4. **One unit of work per session.** A chapter or a workshop day: the opening (task + key sources) stays verbatim
    across compactions, the rest is summarized when the speed budget is reached.
 5. **Decisions in `save_rule`.** Anything that must hold for the whole work survives every compaction word for word.
+
+## Sandbox per project (allowed folders and bash timeout)
+
+pi has no sandbox of its own. Its security page says: "The working folder controls resource discovery and the
+default location for tools, but it does not prevent commands from accessing other paths available to the Pi
+process" (pi `docs/security.md`), and its bash tool has "no default timeout". On 9/12 a pi session searched the
+whole disk with `find /` for 49 minutes while it was supposed to work in one project folder.
+
+Inkpen can limit pi's tools to the folders a project allows. Put this file in the project, as the user:
+
+```json
+// .pi/inkpen-sandbox.json
+{ "allow": [".", "C:/Users/me/AppData/Local/Temp"], "bashTimeout": 120, "bashTimeoutMax": 600 }
+```
+
+or set `INKPEN_SANDBOX_ALLOW=".;C:/Users/me/AppData/Local/Temp"` (and `INKPEN_BASH_TIMEOUT`,
+`INKPEN_BASH_TIMEOUT_MAX`). `INKPEN_SANDBOX=off` turns it off. With neither, nothing changes.
+
+- `read`, `write`, `edit`, `ls`, `grep`, `find`: a path outside the allowed folders is blocked, and the model is
+  told why. Paths can be written as `C:\x`, `C:/x`, Git Bash `/c/x`, `~` or `$HOME`.
+- `bash`: a command that names a path outside the allowed folders (absolute, `~`, `$HOME`, or with `..`) is
+  blocked. A command without a timeout gets `bashTimeout` seconds; a longer one is cut to `bashTimeoutMax`.
+- The model cannot change `.pi/inkpen-sandbox.json`.
+
+It is a guard rail for an agent that is trying to do its job, not a security boundary: a script, a variable or a
+program started by bash can still reach other files. For a real boundary run pi in a container or a VM (pi
+`docs/containerization.md`). Tested with real pi 1.7 and a mock model: `npm run e2e:sandbox`.
 
 ## Limits
 
