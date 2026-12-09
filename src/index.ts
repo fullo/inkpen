@@ -38,6 +38,7 @@ import { ANSWER_NUDGE, DEFAULT_WATCH, LOOP_NUDGE, newStats, RepeatedCalls, stats
 import { fetchPage } from "./fetch.ts";
 import { checkCall, loadSandbox, type Sandbox } from "./sandbox.ts";
 import { homedir } from "node:os";
+import { NO_PROGRESS_BLOCK, NO_PROGRESS_WARN, NoProgressWatch } from "./progress.ts";
 import { feedback, UnreadableCalls, unreadableError } from "./unreadable.ts";
 import { assistantAsOpenAI, BTW_INSTRUCTION, runDelegate } from "./side.ts";
 import { decodeAt, decodeLine, tokensForSpeed } from "./speed.ts";
@@ -760,6 +761,19 @@ export default async function inkpen(pi: ExtensionAPI) {
 		if (v.block) {
 			loopEvent(ctx, "sandbox-block", { tool: e.toolName }, v.block, "warning");
 			return { block: true, reason: v.block };
+		}
+		return undefined;
+	});
+
+	// --- many reads in a row and no change (see src/progress.ts) ------------------------------------------
+	const progress = new NoProgressWatch();
+	pi.on("tool_call", async (e, ctx) => {
+		if (!LOOP_WATCH) return undefined;
+		const v = progress.push(e.toolName, e.input as Record<string, unknown>);
+		if (v === "warn") loopEvent(ctx, "warn-reads", { reads: progress.reads }, NO_PROGRESS_WARN(progress.reads), "warning");
+		if (v === "block") {
+			loopEvent(ctx, "block-reads", { reads: progress.reads }, NO_PROGRESS_BLOCK(progress.reads), "warning");
+			return { block: true, reason: NO_PROGRESS_BLOCK(progress.reads) };
 		}
 		return undefined;
 	});
