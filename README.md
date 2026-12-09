@@ -33,6 +33,7 @@ compaction that does not throw the cache away.
 |---|---|
 | **Inkwell provider** | Registers `inkwell/…` models at startup from `GET /v1/inkwell/profile`, each with the context the server really has for that mode. No `models.json` entry needed. |
 | **In-place compaction** | pi's own compaction re-sends the old conversation as a new prompt (a full re-read: minutes at 100K tokens) and drops the opening of the conversation. Inkpen asks for the summary as one more turn of the cached conversation (the exact last request plus one message, so Inkwell reads only the instruction), and keeps the opening (the task and what was read first) verbatim: after compaction the prompt still starts with the same `[system][opening]`. |
+| **Compaction point that adapts** | Inkwell reserves its context once and a reserved context costs no speed, so the window stays as it is and Inkpen only moves the point where pi compacts. A session starts compacting at 80% of Inkwell's context (`INKPEN_COMPACT_AT`). After every compaction the first answer says how many tokens the context really restarts from (system prompt, opening, summary, recent messages); if less than the room the conversation needs is left before the next compaction (`INKPEN_MIN_ROOM`, or twice the largest growth of the prompt between two answers, such as a large file read), the point moves up, at most to `window - reserveTokens`. If that is not enough, the next compaction keeps a shorter opening and fewer recent messages, and Inkpen says so. The recent messages a compaction keeps are counted in real tokens: pi counts about 4 characters per token, which on code is about half the real count. `/inkpen` shows the point, the room and what the next compaction keeps. |
 | **Speed budget** | Compacts once the context would make generation slower than `INKPEN_MIN_DECODE` tokens/s (default 25: about 310K tokens on the precise weights and, extrapolated, 970K on the fast ones), using the measures in Inkwell's profile. |
 | **`save_rule`** | A tool for lasting decisions (tone, terminology, sources, structure). Rules are appended to the conversation (no cache loss) and kept in a fixed block at the top of every summary. `/rules` lists them. |
 | **`corpus_search`** | BM25 search over a folder of Markdown, text and subtitle files: returns passages with `file:line`, so the model reads twenty passages instead of whole books. |
@@ -103,6 +104,9 @@ warming requests would only keep the GPU busy).
 | `INKWELL_URL` | `http://127.0.0.1:8085` | Inkwell server |
 | `INKPEN_MIN_DECODE` | `25` | generation speed to defend, tokens/s (`0`: compact only near the context window) |
 | `INKPEN_HEAD_SHARE` | `0.25` | share of the context window the verbatim opening may take |
+| `INKPEN_COMPACT_AT` | `0.8` | where a session starts compacting, as a share of Inkwell's context (`1`: pi's own point, `window - reserveTokens`) |
+| `INKPEN_MIN_ROOM` | `32768` | tokens of room wanted between the context after a compaction and the next compaction; a default, not yet tuned on measures |
+| `INKPEN_RECENT_MIN` | `8192` | recent messages a compaction always keeps, in real tokens, even when the room is short |
 | `INKPEN_LOOP_WATCH` | on | `off` turns the loop watch off |
 | `INKPEN_LOOP_WORDS`, `INKPEN_LOOP_REPEATS` | `12`, `5` | a phrase of this many words, seen this many times, is a repetition |
 | `INKPEN_LOOP_LOG` | none | JSONL file with one line per warning, stop, blocked call and answer cut at `max_tokens` |
@@ -163,6 +167,9 @@ program started by bash can still reach other files. For a real boundary run pi 
 - The in-place summary works on Inkwell (and on any OpenAI-compatible server). With other providers Inkpen uses
   pi's summary, still keeping the opening and the rules.
 - The speed budget needs at least two measured context lengths in the profile for the mode in use.
+- The compaction point moves by telling pi a context window smaller than the real one (pi compacts beyond
+  `contextWindow - reserveTokens`), so pi's own footer shows that smaller window; Inkpen's status line and
+  `/inkpen` show Inkwell's real context and the compaction point. The point never moves down within a session.
 - `/btw` needs at least one answer from Inkwell in the current pi process (it reuses that exact request).
 - `delegate` runs one task at a time and its session is read-only.
 - Tool names and messages are in English, like pi's.
