@@ -149,6 +149,8 @@ export function shellWords(command: string): { text: string; quoted: boolean; se
  */
 export function bashPaths(command: string): string[] {
 	const out: string[] = [];
+	// heredoc bodies are file contents (cat > f <<'EOF' ... EOF), not command words
+	command = command.replace(/<<-?\s*(['"]?)([A-Za-z_][\w]*)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g, (_m, _q, _tag, rest) => `<<HEREDOC${rest}`);
 	let first = true;
 	let winOptions = false;
 	let fileCommand = false;

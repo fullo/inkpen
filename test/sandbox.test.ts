@@ -78,6 +78,10 @@ test("bash: quoted code and patterns are not paths (false positives of 9/12)", (
 		`node -e "console.log('TD(LSFT_PAREN)/MO(FN1)'.split('/'))"`,
 		'grep -n "/" src/model.mjs',
 	]) assert.equal(checkCall("bash", { command }, wsb, WCWD, WHOME).block, undefined, command);
+	const heredoc = "cat > scripts/export.mjs <<'EOF'\n// Build a keymap.c from /some/where\nconst x = '../y';\nEOF\nnode scripts/export.mjs";
+	assert.equal(checkCall("bash", { command: heredoc }, wsb, WCWD, WHOME).block, undefined, "heredoc body is file content");
+	assert.ok(checkCall("bash", { command: "cat > a.txt <<EOF\nx\nEOF\ncat /c/Windows/win.ini" }, wsb, WCWD, WHOME).block, "commands after the heredoc are still checked");
+	assert.ok(checkCall("bash", { command: "cat > /c/Users/fullo/x.txt <<'EOF'\nx\nEOF" }, wsb, WCWD, WHOME).block, "the target of the heredoc is checked");
 	// a quoted single path is still a path
 	assert.ok(checkCall("bash", { command: 'cat "/c/Users/fullo/.pi/agent/auth.json"' }, wsb, WCWD, WHOME).block);
 	assert.ok(checkCall("bash", { command: "find '/' -name x" }, wsb, WCWD, WHOME).block, "quoted / for find, ls, cd... is the root");
