@@ -101,15 +101,29 @@ export function loadSandbox(cwd: string, home: string, env: NodeJS.ProcessEnv = 
 
 const ALWAYS_OK = new Set(["/dev/null", "/dev/stdout", "/dev/stderr"]);
 
+/** Windows programs whose options start with "/" (taskkill /PID 12 /F): those words are options, not paths. */
+const WIN_SLASH_OPTIONS = /^(taskkill|tasklist|netstat|findstr|where|cmd|ipconfig|robocopy|xcopy|schtasks|sc|attrib|icacls|wmic|chcp|timeout)(\.exe)?$/i;
+
 /** Words of a shell command that look like paths outside the working folder (absolute, ~, $HOME, or with ..). */
 export function bashPaths(command: string): string[] {
 	const out: string[] = [];
-	for (const raw of command.split(/[\s;|&<>()`,]+/)) {
-		for (const part of raw.split("=")) {
-			const w = part.replace(/^["']+|["']+$/g, "");
-			if (!w || w.includes("://") || ALWAYS_OK.has(w)) continue;
-			if (/^(\/|~|\$\{?HOME\}?)/.test(w) || isWindowsPath(w) || /(^|[\\/])\.\.([\\/]|$)/.test(w)) out.push(w);
+	for (const segment of command.split(/;|\|\||&&|\||\n/)) {
+		const words = segment.trim().split(/[\s<>()`,]+/).filter(Boolean);
+		const winOptions = words.length > 0 && WIN_SLASH_OPTIONS.test(words[0].replace(/^.*[\\/]/, ""));
+		for (const raw of words) {
+			if (winOptions && /^\/[A-Za-z?][\w:]*$/.test(raw)) continue;
+			out.push(...pathWords(raw));
 		}
+	}
+	return out;
+}
+
+function pathWords(raw: string): string[] {
+	const out: string[] = [];
+	for (const part of raw.split("=")) {
+		const w = part.replace(/^["']+|["']+$/g, "");
+		if (!w || w.includes("://") || ALWAYS_OK.has(w)) continue;
+		if (/^(\/|~|\$\{?HOME\}?)/.test(w) || isWindowsPath(w) || /(^|[\\/])\.\.([\\/]|$)/.test(w)) out.push(w);
 	}
 	return out;
 }

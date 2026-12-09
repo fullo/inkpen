@@ -63,6 +63,13 @@ test("bash timeout: default when missing, capped when too long, kept otherwise",
 	assert.equal(c.timeout, 30);
 });
 
+test("bash: Windows options with / are not paths (taskkill /PID 1234 /F), but a path after them still is", () => {
+	assert.equal(checkCall("bash", { command: "taskkill /PID 1234 /F" }, wsb, WCWD, WHOME).block, undefined);
+	assert.equal(checkCall("bash", { command: "netstat -ano | findstr :4173" }, wsb, WCWD, WHOME).block, undefined);
+	assert.ok(checkCall("bash", { command: "taskkill /PID 1 /F && cat /c/Users/fullo/.pi/agent/auth.json" }, wsb, WCWD, WHOME).block);
+	assert.ok(checkCall("bash", { command: "ls /F" }, wsb, WCWD, WHOME).block, "for other programs /F is drive F:");
+});
+
 test("bashPaths ignores URLs and /dev/null", () => {
 	assert.deepEqual(bashPaths("curl https://x.y/a/b 2>/dev/null"), []);
 	assert.deepEqual(bashPaths("ls /etc"), ["/etc"]);
@@ -74,12 +81,12 @@ test("loadSandbox: off, env, file, none", () => {
 	assert.equal(loadSandbox(dir, "/home/u", {}), undefined, "no config: no limits");
 	assert.equal(loadSandbox(dir, "/home/u", { INKPEN_SANDBOX: "off", INKPEN_SANDBOX_ALLOW: "." }), undefined);
 	const e = loadSandbox(dir, "/home/u", { INKPEN_SANDBOX_ALLOW: ".;/tmp", INKPEN_BASH_TIMEOUT: "60" });
-	assert.deepEqual(e?.allow, [dir, "/tmp"]);
+	assert.deepEqual(e?.allow, [normalizePath(dir, dir, "/home/u"), normalizePath("/tmp", dir, "/home/u")]);
 	assert.equal(e?.bashTimeout, 60);
 	mkdirSync(join(dir, ".pi"));
 	writeFileSync(join(dir, ".pi", "inkpen-sandbox.json"), JSON.stringify({ allow: ["."], bashTimeout: 90 }));
 	const f = loadSandbox(dir, "/home/u", {});
-	assert.deepEqual(f?.allow, [dir]);
+	assert.deepEqual(f?.allow, [normalizePath(dir, dir, "/home/u")]);
 	assert.equal(f?.bashTimeout, 90);
 	assert.equal(f?.source, ".pi/inkpen-sandbox.json");
 	writeFileSync(join(dir, ".pi", "inkpen-sandbox.json"), JSON.stringify({ allow: [] }));
