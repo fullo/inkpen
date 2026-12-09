@@ -127,6 +127,35 @@ costringe a rileggere tutto. In pratica:
 5. **Le decisioni in `save_rule`.** Ciò che deve valere per tutto il lavoro sopravvive parola per parola a ogni
    compattazione.
 
+## Sandbox per progetto (cartelle ammesse e timeout di bash)
+
+pi non ha una sandbox. La sua pagina sulla sicurezza dice: «The working folder controls resource discovery and the
+default location for tools, but it does not prevent commands from accessing other paths available to the Pi
+process» (pi `docs/security.md`), e il suo strumento bash non ha un timeout predefinito («no default timeout»).
+Il 9/12 una sessione di pi ha cercato su tutto il disco con `find /` per 49 minuti, mentre doveva lavorare in una
+sola cartella di progetto.
+
+Inkpen può limitare gli strumenti di pi alle cartelle ammesse per un progetto. L'utente mette nel progetto questo file:
+
+```json
+// .pi/inkpen-sandbox.json
+{ "allow": [".", "C:/Users/me/AppData/Local/Temp"], "bashTimeout": 120, "bashTimeoutMax": 600 }
+```
+
+oppure imposta `INKPEN_SANDBOX_ALLOW=".;C:/Users/me/AppData/Local/Temp"` (e `INKPEN_BASH_TIMEOUT`,
+`INKPEN_BASH_TIMEOUT_MAX`). `INKPEN_SANDBOX=off` la spegne. Senza nessuno dei due non cambia nulla.
+
+- `read`, `write`, `edit`, `ls`, `grep`, `find`: un percorso fuori dalle cartelle ammesse viene bloccato, e il
+  modello riceve il motivo. I percorsi possono essere scritti come `C:\x`, `C:/x`, `/c/x` di Git Bash, `~` o `$HOME`.
+- `bash`: un comando che nomina un percorso fuori dalle cartelle ammesse (assoluto, `~`, `$HOME` o con `..`) viene
+  bloccato. Un comando senza timeout riceve `bashTimeout` secondi; uno più lungo viene ridotto a `bashTimeoutMax`.
+- Il modello non può modificare `.pi/inkpen-sandbox.json`.
+
+È un parapetto per un agente che sta cercando di fare il suo lavoro, non un confine di sicurezza: uno script, una
+variabile o un programma lanciato da bash può ancora raggiungere altri file. Per un confine vero si fa girare pi in
+un container o in una macchina virtuale (pi `docs/containerization.md`). Provato con pi 1.7 vero e un modello finto:
+`npm run e2e:sandbox`.
+
 ## Limiti
 
 - Con Inkwell 0.4 o successivo, Inkpen marca la fine dell'inizio con `cache_control`: Inkwell tiene lì uno stato
