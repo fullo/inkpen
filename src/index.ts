@@ -25,8 +25,10 @@ import {
 	inPlaceRequest,
 	insertHead,
 	markHeadEnd,
+	headBudget,
 	pickHead,
 	type Rule,
+	tokenRatio,
 	rulesBlock,
 	SUMMARY_INSTRUCTION,
 } from "./compaction.ts";
@@ -162,16 +164,50 @@ export default async function inkpen(pi: ExtensionAPI) {
 	 * opening that fits in the head budget now. Marking its end lets Inkwell keep a state there.
 	 */
 	const headNow = (ctx: ExtensionContext): string[] => {
+		const window = ctx.model?.contextWindow ?? 128000;
+		const est = calibratedEstimate(ctx);
 		const kept = (latestCompaction(ctx)?.details as InkpenDetails | undefined)?.inkpen?.headIds;
-		if (kept !== undefined) return kept;
+		const keptTokens = kept && (headMessages(ctx, kept) ?? []).reduce((t, m) => t + est(m), 0);
+		if (kept !== undefined && (keptTokens ?? 0) <= headBudget(window, HEAD_SHARE, reserveTokens(), keepRecentTokens())) return kept;
 		// it must also end well before the recent messages a compaction keeps, or the compaction would cut it
 		// short and the mark would be wasted
-		const window = ctx.model?.contextWindow ?? 128000;
 		const entries = branch(ctx);
 		let total = 0;
-		for (const e of entries) if (e.type === "message" && e.message && e.message.role !== "system") total += estimateTokens(e.message);
-		const budget = Math.min(Math.floor(window * HEAD_SHARE), Math.floor(total - 1.5 * keepRecentTokens()));
-		return budget > 0 ? pickHead(entries as any, "", budget, estimateTokens).ids : [];
+		for (const e of entries) if (e.type === "message" && e.message && e.message.role !== "system") total += est(e.message);
+		const budget = Math.min(headBudget(window, HEAD_SHARE, reserveTokens(), keepRecentTokens()), Math.floor(total - 1.5 * keepRecentTokens()));
+		return budget > 0 ? pickHead(entries as any, "", budget, est).ids : [];
+	};
+
+	/** pi's compaction.reserveTokens (default 16384): pi compacts when the context passes window - reserveTokens. */
+	const reserveTokens = (): number => {
+		try {
+			const k = (pi as any).getSettings?.()?.compaction?.reserveTokens;
+			return typeof k === "number" && k > 0 ? k : 16384;
+		} catch {
+			return 16384;
+		}
+	};
+
+	/**
+	 * pi's estimate from characters, corrected with the real prompt size Inkwell reported for the last answer
+	 * (input + cache read). The prompt also holds the system prompt and tools, so the ratio errs on the high side.
+	 */
+	const calibratedEstimate = (ctx: ExtensionContext): ((m: AgentMessage) => number) => {
+		const b = branch(ctx);
+		let last = -1;
+		for (let i = b.length - 1; i >= 0; i--) {
+			const m = b[i].type === "message" ? b[i].message : undefined;
+			if (m?.role === "assistant" && m.usage) { last = i; break; }
+		}
+		if (last < 0) return estimateTokens;
+		const u = (b[last] as any).message.usage as { input?: number; cacheRead?: number };
+		let est = 0;
+		for (let i = 0; i < last; i++) {
+			const m = b[i].type === "message" ? b[i].message : undefined;
+			if (m && (m.role as string) !== "system") est += estimateTokens(m);
+		}
+		const ratio = tokenRatio((u.input ?? 0) + (u.cacheRead ?? 0), est);
+		return (m: AgentMessage) => Math.ceil(estimateTokens(m) * ratio);
 	};
 
 	/** pi's compaction.keepRecentTokens (default 20000): what a compaction keeps verbatim at the end. */
@@ -246,12 +282,17 @@ export default async function inkpen(pi: ExtensionAPI) {
 		const keptAt = order.get(preparation.firstKeptEntryId) ?? Infinity;
 		const checkpointed =
 			checkpointedHead?.length && checkpointedHead.every((id) => (order.get(id) ?? Infinity) < keptAt) ? checkpointedHead : undefined;
+		const est = calibratedEstimate(ctx);
+		const budget = headBudget(window, HEAD_SHARE, reserveTokens(), keepRecentTokens());
+		const fresh = () => pickHead(branchEntries as any, preparation.firstKeptEntryId, budget, est);
+		// an earlier head is kept while it fits the budget; if not, a shorter start of it (still a cached prefix)
+		const fits = (ids: string[]) => (headMessages(ctx, ids) ?? []).reduce((t, m) => t + est(m), 0) <= budget;
 		const head =
 			prev?.inkpen?.headIds !== undefined
-				? { ids: prev.inkpen.headIds, tokens: 0 }
-				: checkpointed
+				? fits(prev.inkpen.headIds) ? { ids: prev.inkpen.headIds, tokens: 0 } : fresh()
+				: checkpointed && fits(checkpointed)
 					? { ids: checkpointed, tokens: 0 }
-					: pickHead(branchEntries as any, preparation.firstKeptEntryId, Math.floor(window * HEAD_SHARE), estimateTokens);
+					: fresh();
 		const saved = rules(ctx);
 		const fileOps = preparation.fileOps;
 		const modified = new Set([...fileOps.edited, ...fileOps.written]);

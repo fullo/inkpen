@@ -193,3 +193,22 @@ export function checkpointsOf(usage: unknown): number[] | undefined {
 	const c = (usage as { inkwell_checkpoints?: unknown } | undefined)?.inkwell_checkpoints;
 	return Array.isArray(c) ? c.filter((x): x is number => typeof x === "number") : undefined;
 }
+
+/**
+ * Token budget for the head kept verbatim. Besides the share of the window, the head must leave room for the
+ * summary and the recent messages, or the context after a compaction is already over pi's threshold
+ * (window - reserveTokens) and pi compacts again at the next turn (seen on 9/12: head 28K real tokens, 64K window).
+ */
+export function headBudget(window: number, share: number, reserveTokens: number, keepRecentTokens: number, summaryTokens = Math.min(8192, reserveTokens)): number {
+	return Math.max(0, Math.floor(Math.min(window * share, window - reserveTokens - keepRecentTokens - summaryTokens)));
+}
+
+/**
+ * Ratio between the real prompt tokens Inkwell counted and pi's estimate from characters for the same messages.
+ * The estimate (about 4 characters per token) is about half the real count on code and JSON (measured on 9/12).
+ * Clamped to [1, 3]: over-estimating only keeps a shorter head.
+ */
+export function tokenRatio(realPromptTokens: number | undefined, estimatedTokens: number): number {
+	if (!realPromptTokens || !(estimatedTokens > 0)) return 1;
+	return Math.min(3, Math.max(1, realPromptTokens / estimatedTokens));
+}
