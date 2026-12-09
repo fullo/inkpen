@@ -20,7 +20,8 @@
     "typecheck": "tsc --noEmit",
     "e2e": "node test/e2e-rpc.mjs",
     "e2e:loop": "node test/e2e-loop.mjs",
-    "e2e:unreadable": "node test/e2e-unreadable.mjs"
+    "e2e:unreadable": "node test/e2e-unreadable.mjs",
+    "e2e:sandbox": "node test/e2e-sandbox.mjs"
   },
   "dependencies": {
     "@mozilla/readability": "^0.6.0",
