@@ -158,3 +158,22 @@ test("checkpoint mark at the end of the head (Inkwell 0.4)", () => {
 	assert.equal(supportsCheckpoints({ side_branches: true }), true);
 	assert.equal(supportsCheckpoints(profile), false);
 });
+
+test("headBudget: leaves room for summary and recent messages (9/12: 64K window)", async () => {
+	const { headBudget } = await import("../src/compaction.ts");
+	// 64K: room = 65536 - 16384 - keepRecent - 8192; the smaller of that and the share wins
+	assert.equal(headBudget(65536, 0.25, 16384, 20000), 16384);
+	assert.equal(headBudget(65536, 0.5, 16384, 20000), 20960);
+	assert.equal(headBudget(65536, 0.25, 16384, 40000), 960);
+	assert.equal(headBudget(32768, 0.25, 16384, 20000), 0);
+	assert.equal(headBudget(262144, 0.25, 16384, 20000), 65536);
+	assert.equal(headBudget(20000, 0.25, 1000, 600), 5000, "small test windows: the summary room follows reserveTokens");
+});
+
+test("tokenRatio: real / estimated, clamped to [1, 3]", async () => {
+	const { tokenRatio } = await import("../src/compaction.ts");
+	assert.equal(tokenRatio(28221, 14000), 28221 / 14000);
+	assert.equal(tokenRatio(undefined, 100), 1);
+	assert.equal(tokenRatio(50, 100), 1);
+	assert.equal(tokenRatio(1000, 100), 3);
+});
