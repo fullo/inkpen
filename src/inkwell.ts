@@ -26,6 +26,8 @@ export interface Profile {
 	side_branches?: boolean;
 	/** Inkwell 0.4+: checkpoints requested with cache_control (limits and current states). */
 	checkpoints?: Record<string, unknown> | null;
+	/** Inkwell 0.7+: what the loaded engine really got. */
+	engine?: { mode?: Mode; context?: number; prefill_chunk?: number; experts_in_ram_gib?: number; all_in_vram?: boolean } | null;
 }
 
 /** Whether the server honours cache_control marks (Inkwell 0.4+). */
@@ -78,31 +80,42 @@ export function modeOfModelId(id: string): Mode | "auto" {
 
 const DEFAULT_CTX = 204800;
 
-/**
- * Models for pi's provider registry. Each forced mode gets the context the server really has for it, so pi
- * compacts before Inkwell would have to change weights (the automatic model moves from the precise weights
- * to the fast ones once the conversation outgrows contexts.precise).
- */
-export function providerModels(p: Profile | undefined) {
+/** Ids of the four models and the context Inkwell really has for each (the automatic one: the longest). */
+export function modelWindows(p: Profile | undefined): { id: string; name: string; mode: Mode | "auto"; window: number }[] {
 	const ctx = p?.contexts ?? {};
 	const longest = Math.max(ctx.fast ?? 0, ctx.precise ?? 0, ctx.ultra_fast ?? 0) || DEFAULT_CTX;
 	const names = p?.models ?? {};
-	const entry = (id: string, name: string, contextWindow: number) => ({
+	const out: { id: string; name: string; mode: Mode | "auto"; window: number }[] = [];
+	if (ctx.precise !== null) out.push({ id: names.precise ?? "inkling-2-mini-precise", name: "Inkling 2 Mini, precise (Inkwell)", mode: "precise", window: ctx.precise ?? 65536 });
+	if (ctx.fast !== null) out.push({ id: names.fast ?? "inkling-2-mini-fast", name: "Inkling 2 Mini, fast (Inkwell)", mode: "fast", window: ctx.fast ?? DEFAULT_CTX });
+	if (ctx.ultra_fast) out.push({ id: names.ultra_fast ?? "inkling-2-mini-ultra-fast", name: "Inkling 2 Mini, ultra fast (Inkwell)", mode: "ultra_fast", window: ctx.ultra_fast });
+	out.push({ id: names.auto ?? "inkling-2-mini", name: "Inkling 2 Mini, automatic (Inkwell)", mode: "auto", window: longest });
+	return out;
+}
+
+/** The context Inkwell really has for a model id, or undefined for a model that is not one of its four. */
+export function realWindow(p: Profile | undefined, id: string | undefined): number | undefined {
+	return modelWindows(p).find((m) => m.id === id)?.window;
+}
+
+/**
+ * Models for pi's provider registry. Each forced mode gets the context the server really has for it, so pi
+ * compacts before Inkwell would have to change weights (the automatic model moves from the precise weights
+ * to the fast ones once the conversation outgrows contexts.precise). `effective` may give pi a smaller window
+ * for a model: pi compacts beyond contextWindow - reserveTokens, so that is how Inkpen moves the point where pi
+ * compacts (threshold.ts).
+ */
+export function providerModels(p: Profile | undefined, effective?: (id: string, window: number) => number) {
+	return modelWindows(p).map(({ id, name, window }) => ({
 		id,
 		name,
 		reasoning: true,
 		input: ["text"] as ("text" | "image")[],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		contextWindow,
+		contextWindow: effective ? Math.min(window, Math.max(1, Math.floor(effective(id, window)))) : window,
 		maxTokens: 16384,
 		compat: { supportsDeveloperRole: false, maxTokensField: "max_tokens" as const, supportsStore: false },
-	});
-	const models = [];
-	if (ctx.precise !== null) models.push(entry(names.precise ?? "inkling-2-mini-precise", "Inkling 2 Mini, precise (Inkwell)", ctx.precise ?? 65536));
-	if (ctx.fast !== null) models.push(entry(names.fast ?? "inkling-2-mini-fast", "Inkling 2 Mini, fast (Inkwell)", ctx.fast ?? DEFAULT_CTX));
-	if (ctx.ultra_fast) models.push(entry(names.ultra_fast ?? "inkling-2-mini-ultra-fast", "Inkling 2 Mini, ultra fast (Inkwell)", ctx.ultra_fast));
-	models.push(entry(names.auto ?? "inkling-2-mini", "Inkling 2 Mini, automatic (Inkwell)", longest));
-	return models;
+	}));
 }
 
 export function isInkwellModel(model: { provider?: string; baseUrl?: string } | undefined): boolean {

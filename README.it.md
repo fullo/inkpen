@@ -33,6 +33,7 @@ quando servono, e una compattazione che non butta via la cache.
 |---|---|
 | **Provider Inkwell** | All'avvio registra i modelli `inkwell/…` leggendo `GET /v1/inkwell/profile`, ognuno con il contesto che il server ha davvero per quella modalità. Non serve la voce in `models.json`. |
 | **Compattazione in loco** | La compattazione di pi rimanda la conversazione vecchia come un prompt nuovo (una rilettura completa: minuti a 100K token) e perde l'inizio della conversazione. Inkpen chiede il riassunto come un turno in più della conversazione in cache (l'ultima richiesta identica più un messaggio, così Inkwell legge solo l'istruzione) e tiene l'inizio (il compito e ciò che è stato letto per primo) parola per parola: dopo la compattazione il prompt comincia ancora con lo stesso `[system][inizio]`. |
+| **Punto di compattazione che si adatta** | Inkwell riserva il contesto una volta sola e un contesto riservato non costa velocità, quindi la finestra resta com'è e Inkpen sposta solo il punto in cui pi compatta. Una sessione comincia a compattare all'80% del contesto di Inkwell (`INKPEN_COMPACT_AT`). Dopo ogni compattazione la prima risposta dice da quanti token il contesto riparte davvero (system prompt, inizio, riassunto, messaggi recenti); se prima della compattazione successiva resta meno del margine che serve alla conversazione (`INKPEN_MIN_ROOM`, oppure il doppio della crescita più grande del prompt tra due risposte, per esempio la lettura di un file grande), il punto si alza, al massimo fino a `finestra - reserveTokens`. Se non basta, la compattazione successiva tiene un inizio più corto e meno messaggi recenti, e Inkpen lo dice. I messaggi recenti che una compattazione tiene sono contati in token reali: pi conta circa 4 caratteri per token, che sul codice è circa la metà del conteggio reale. `/inkpen` mostra il punto, il margine e che cosa terrà la prossima compattazione. |
 | **Budget di velocità** | Compatta quando il contesto renderebbe la generazione più lenta di `INKPEN_MIN_DECODE` token/s (25 di default: circa 310K token con i pesi precisi e, per stima, 970K con quelli veloci), usando le misure del profilo di Inkwell. |
 | **`save_rule`** | Uno strumento per le decisioni durature (tono, terminologia, fonti, struttura). Le regole si aggiungono in fondo alla conversazione (nessuna perdita di cache) e restano in un blocco fisso in cima a ogni riassunto. `/rules` le elenca. |
 | **`corpus_search`** | Ricerca BM25 in una cartella di file Markdown, di testo e di sottotitoli: restituisce i passaggi con `file:riga`, così il modello legge venti passaggi invece di libri interi. |
@@ -104,6 +105,9 @@ scade, e le richieste di riscaldamento terrebbero solo occupata la GPU).
 | `INKWELL_URL` | `http://127.0.0.1:8085` | server Inkwell |
 | `INKPEN_MIN_DECODE` | `25` | velocità di generazione da difendere, token/s (`0`: compatta solo vicino al limite del contesto) |
 | `INKPEN_HEAD_SHARE` | `0.25` | quota del contesto che l'inizio tenuto parola per parola può occupare |
+| `INKPEN_COMPACT_AT` | `0.8` | dove una sessione comincia a compattare, come quota del contesto di Inkwell (`1`: il punto di pi, `finestra - reserveTokens`) |
+| `INKPEN_MIN_ROOM` | `32768` | token di margine voluti tra il contesto dopo una compattazione e la compattazione successiva; un valore di partenza, non ancora regolato sulle misure |
+| `INKPEN_RECENT_MIN` | `8192` | messaggi recenti che una compattazione tiene sempre, in token reali, anche quando il margine è poco |
 | `INKPEN_LOOP_WATCH` | attiva | `off` spegne la sentinella dei loop |
 | `INKPEN_LOOP_WORDS`, `INKPEN_LOOP_REPEATS` | `12`, `5` | una frase di tante parole, vista tante volte, è una ripetizione |
 | `INKPEN_LOOP_LOG` | nessuno | file JSONL con una riga per ogni avviso, interruzione, chiamata bloccata e risposta tagliata a `max_tokens` |
@@ -139,6 +143,10 @@ costringe a rileggere tutto. In pratica:
 - Il riassunto in loco funziona con Inkwell (e con qualunque server compatibile OpenAI). Con altri provider Inkpen
   usa il riassunto di pi, tenendo comunque l'inizio e le regole.
 - Il budget di velocità richiede nel profilo almeno due lunghezze di contesto misurate per la modalità in uso.
+- Il punto di compattazione si sposta dicendo a pi una finestra più piccola di quella reale (pi compatta oltre
+  `contextWindow - reserveTokens`), quindi la riga di stato di pi mostra quella finestra più piccola; la riga di
+  stato di Inkpen e `/inkpen` mostrano il contesto reale di Inkwell e il punto di compattazione. Dentro una
+  sessione il punto non scende mai.
 - `/btw` richiede almeno una risposta di Inkwell nel processo pi in corso (riusa esattamente quella richiesta).
 - `delegate` esegue un compito alla volta e la sua sessione è di sola lettura.
 - I nomi degli strumenti e i messaggi sono in inglese, come quelli di pi.

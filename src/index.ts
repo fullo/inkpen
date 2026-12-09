@@ -25,7 +25,6 @@ import {
 	inPlaceRequest,
 	insertHead,
 	markHeadEnd,
-	headBudget,
 	pickHead,
 	type Rule,
 	tokenRatio,
@@ -39,6 +38,7 @@ import { fetchPage } from "./fetch.ts";
 import { feedback, UnreadableCalls, unreadableError } from "./unreadable.ts";
 import { assistantAsOpenAI, BTW_INSTRUCTION, runDelegate } from "./side.ts";
 import { decodeAt, decodeLine, tokensForSpeed } from "./speed.ts";
+import { baseThreshold, ceiling, effectiveWindow, floorBudgets, measure, moveThreshold, neededRoom, trimRecent } from "./threshold.ts";
 import {
 	baseUrl,
 	fetchProfile,
@@ -48,6 +48,7 @@ import {
 	type Profile,
 	PROVIDER,
 	providerModels,
+	realWindow,
 	rereadSeconds,
 	supportsCheckpoints,
 } from "./inkwell.ts";
@@ -61,6 +62,17 @@ const HEAD_SHARE = Number(process.env.INKPEN_HEAD_SHARE ?? "0.25");
  * this. 0 turns it off (pi then compacts only near the context window).
  */
 const MIN_DECODE = Number(process.env.INKPEN_MIN_DECODE ?? "25");
+/**
+ * Where a session starts compacting, as a share of Inkwell's context (never above window - reserveTokens). After
+ * every compaction Inkpen moves the point up if the room left to work in is too small (threshold.ts). 1: pi's own
+ * point from the start.
+ */
+const COMPACT_AT = Number(process.env.INKPEN_COMPACT_AT ?? "0.8");
+/** Tokens of room a compaction should leave before the next one (or twice the largest step seen, if larger). */
+const MIN_ROOM = Number(process.env.INKPEN_MIN_ROOM ?? "32768");
+/** The recent messages a compaction always keeps, in real tokens, even when the room is short. */
+const RECENT_MIN = Number(process.env.INKPEN_RECENT_MIN ?? "8192");
+const THRESHOLD_ENTRY = "inkpen-threshold";
 /** Thinking-loop watch: "off" disables it; INKPEN_LOOP_WORDS / INKPEN_LOOP_REPEATS tune it. */
 const LOOP_WATCH = process.env.INKPEN_LOOP_WATCH !== "off";
 /** Optional JSONL file with one line per loop event (warning, stop, blocked call, cut answer). */
@@ -89,13 +101,11 @@ export function fmtSeconds(s: number): string {
 export default async function inkpen(pi: ExtensionAPI) {
 	let profile: Profile | undefined = await fetchProfile();
 
-	pi.registerProvider(PROVIDER, {
-		name: "Inkwell",
-		baseUrl: `${baseUrl()}/v1`,
-		apiKey: "inkwell",
-		api: "openai-completions",
-		models: providerModels(profile),
-	});
+	/** Compaction threshold per model id, once it has moved from its starting point (threshold.ts). */
+	const thresholds = new Map<string, number>();
+	/** The compaction whose floor has already been judged, and the windows last registered with pi. */
+	let judged: string | undefined;
+	let registered = "";
 
 	/** The last request body sent to Inkwell, exactly as sent (the prefix the server has cached). */
 	let lastPayload: Record<string, unknown> | undefined;
@@ -144,7 +154,9 @@ export default async function inkpen(pi: ExtensionAPI) {
 		const mode = modeNow(ctx);
 		parts.push(`inkwell ${mode ?? "?"}`);
 		if (usage?.tokens != null) {
-			parts.push(`${fmtTokens(usage.tokens)}/${fmtTokens(usage.contextWindow)} (${Math.round(usage.percent ?? 0)}%)`);
+			// the real context of Inkwell and the point where pi compacts (pi's own window is the effective one)
+			const z = sizing(ctx);
+			parts.push(`${fmtTokens(usage.tokens)}/${fmtTokens(z.window)} (compacts at ${fmtTokens(z.threshold)})`);
 		}
 		const line = mode ? decodeLine(profile, mode) : undefined;
 		if (line && usage?.tokens != null) parts.push(`~${Math.round(decodeAt(line, usage.tokens))} tok/s`);
@@ -164,27 +176,108 @@ export default async function inkpen(pi: ExtensionAPI) {
 	 * opening that fits in the head budget now. Marking its end lets Inkwell keep a state there.
 	 */
 	const headNow = (ctx: ExtensionContext): string[] => {
-		const window = ctx.model?.contextWindow ?? 128000;
 		const est = calibratedEstimate(ctx);
+		const b = budgets(ctx);
 		const kept = (latestCompaction(ctx)?.details as InkpenDetails | undefined)?.inkpen?.headIds;
 		const keptTokens = kept && (headMessages(ctx, kept) ?? []).reduce((t, m) => t + est(m), 0);
-		if (kept !== undefined && (keptTokens ?? 0) <= headBudget(window, HEAD_SHARE, reserveTokens(), keepRecentTokens())) return kept;
+		if (kept !== undefined && (keptTokens ?? 0) <= b.head) return kept;
 		// it must also end well before the recent messages a compaction keeps, or the compaction would cut it
 		// short and the mark would be wasted
 		const entries = branch(ctx);
 		let total = 0;
 		for (const e of entries) if (e.type === "message" && e.message && e.message.role !== "system") total += est(e.message);
-		const budget = Math.min(headBudget(window, HEAD_SHARE, reserveTokens(), keepRecentTokens()), Math.floor(total - 1.5 * keepRecentTokens()));
+		const budget = Math.min(b.head, Math.floor(total - 1.5 * b.recent));
 		return budget > 0 ? pickHead(entries as any, "", budget, est).ids : [];
 	};
 
-	/** pi's compaction.reserveTokens (default 16384): pi compacts when the context passes window - reserveTokens. */
-	const reserveTokens = (): number => {
+	/** pi's compaction settings for the model in use: a per-model override, the ordinary setting, pi's default. */
+	const compactionSetting = (field: "reserveTokens" | "keepRecentTokens", fallback: number, modelId?: string): number => {
 		try {
-			const k = (pi as any).getSettings?.()?.compaction?.reserveTokens;
-			return typeof k === "number" && k > 0 ? k : 16384;
+			const c = (pi as any).getSettings?.()?.compaction;
+			const o = modelId ? c?.modelOverrides?.[`${PROVIDER}/${modelId}`]?.[field] : undefined;
+			const k = typeof o === "number" ? o : c?.[field];
+			return typeof k === "number" && k > 0 ? k : fallback;
 		} catch {
-			return 16384;
+			return fallback;
+		}
+	};
+
+	/** pi's compaction.reserveTokens (default 16384): pi compacts when the context passes window - reserveTokens. */
+	const reserveTokens = (modelId?: string): number => compactionSetting("reserveTokens", 16384, modelId);
+
+	/** The point where pi compacts for a model, in real tokens, and the real context Inkwell has for it. */
+	const thresholdOf = (id: string, window: number): number => {
+		const r = reserveTokens(id);
+		const t = thresholds.get(id) ?? baseThreshold(window, r, COMPACT_AT);
+		return Math.min(ceiling(window, r), Math.max(baseThreshold(window, r, COMPACT_AT), t));
+	};
+
+	/**
+	 * Tell pi the windows that make it compact at the thresholds: again whenever a threshold moves or Inkwell
+	 * comes back with other contexts. Before pi's settings can be read (at load) the real windows are registered.
+	 */
+	const registerModels = (settingsReady: boolean) => {
+		const models = providerModels(profile, settingsReady ? (id, window) => effectiveWindow(thresholdOf(id, window), reserveTokens(id), window) : undefined);
+		const key = JSON.stringify(models.map((m) => [m.id, m.contextWindow]));
+		if (key === registered) return;
+		registered = key;
+		pi.registerProvider(PROVIDER, { name: "Inkwell", baseUrl: `${baseUrl()}/v1`, apiKey: "inkwell", api: "openai-completions", models });
+	};
+
+	// at load pi's settings cannot be read yet: the real windows now, the thresholds at session_start
+	registerModels(false);
+
+	/** Real context of the model in use, its threshold, and the room a compaction cycle needs in this session. */
+	const sizing = (ctx: ExtensionContext) => {
+		const id = ctx.model?.id;
+		const window = realWindow(profile, id) ?? ctx.model?.contextWindow ?? 128000;
+		const reserve = reserveTokens(id);
+		const ceil = ceiling(window, reserve);
+		const m = measure(branch(ctx) as any);
+		const threshold = id ? thresholdOf(id, window) : baseThreshold(window, reserve, COMPACT_AT);
+		return { id, window, reserve, ceil, threshold, room: neededRoom(MIN_ROOM, m.largestStep, ceil), m };
+	};
+
+	/** What the next compaction may keep verbatim (opening and recent messages), in real tokens. */
+	const budgets = (ctx: ExtensionContext) => {
+		const z = sizing(ctx);
+		return floorBudgets({
+			threshold: z.threshold,
+			room: z.room,
+			window: effectiveWindow(z.threshold, z.reserve, z.window),
+			share: HEAD_SHARE,
+			keepRecent: keepRecentTokens(z.id),
+			summary: Math.min(8192, z.reserve),
+			recentMin: RECENT_MIN,
+		});
+	};
+
+	/**
+	 * After a compaction, once the first answer says how long the context really is: move the threshold up if the
+	 * room left before the next compaction is less than the conversation needs.
+	 */
+	const adapt = (ctx: ExtensionContext) => {
+		if (CHILD || !isInkwellModel(ctx.model)) return;
+		const z = sizing(ctx);
+		if (!z.id || !z.m.compactionId || z.m.floor === undefined || judged === z.m.compactionId) return;
+		judged = z.m.compactionId;
+		const move = moveThreshold(z.threshold, z.m.floor, z.room, z.ceil);
+		if (move.threshold > z.threshold) {
+			thresholds.set(z.id, move.threshold);
+			pi.appendEntry(THRESHOLD_ENTRY, { model: z.id, threshold: move.threshold, window: z.window, floor: z.m.floor, room: z.room, at: Date.now() });
+			registerModels(true);
+			if (ctx.hasUI) {
+				ctx.ui.notify(
+					`Inkpen: after the compaction the context restarts at ${fmtTokens(z.m.floor)} tokens. Compaction point moved from ${fmtTokens(z.threshold)} to ${fmtTokens(move.threshold)} (Inkwell context ${fmtTokens(z.window)}), to leave ${fmtTokens(move.room)} tokens of room.`,
+					"info",
+				);
+			}
+		}
+		if (move.short > 0 && ctx.hasUI) {
+			ctx.ui.notify(
+				`Inkpen: after the compaction the context restarts at ${fmtTokens(z.m.floor)} tokens and only ${fmtTokens(move.room)} are left before the next one (wanted: ${fmtTokens(z.room)}), with the compaction point already at its highest (${fmtTokens(z.ceil)} of ${fmtTokens(z.window)}). The next compaction keeps a shorter opening and fewer recent messages; if it keeps happening, split the task or use a mode with a larger context.`,
+				"warning",
+			);
 		}
 	};
 
@@ -211,14 +304,7 @@ export default async function inkpen(pi: ExtensionAPI) {
 	};
 
 	/** pi's compaction.keepRecentTokens (default 20000): what a compaction keeps verbatim at the end. */
-	const keepRecentTokens = (): number => {
-		try {
-			const k = (pi as any).getSettings?.()?.compaction?.keepRecentTokens;
-			return typeof k === "number" && k > 0 ? k : 20000;
-		} catch {
-			return 20000;
-		}
-	};
+	const keepRecentTokens = (modelId?: string): number => compactionSetting("keepRecentTokens", 20000, modelId);
 
 	const headMessages = (ctx: ExtensionContext, ids: string[]) => {
 		const byId = new Map(ctx.sessionManager.getEntries().map((e: any) => [e.id, e]));
@@ -275,7 +361,6 @@ export default async function inkpen(pi: ExtensionAPI) {
 
 	pi.on("session_before_compact", async (event, ctx) => {
 		const { preparation, branchEntries, signal, customInstructions } = event;
-		const window = ctx.model?.contextWindow ?? 128000;
 		const prev = latestCompaction(ctx)?.details as InkpenDetails | undefined;
 		// prefer the head Inkwell already holds a checkpoint for, if it still ends before the kept messages
 		const order = new Map((branchEntries as any[]).map((e, k) => [e.id, k]));
@@ -283,7 +368,8 @@ export default async function inkpen(pi: ExtensionAPI) {
 		const checkpointed =
 			checkpointedHead?.length && checkpointedHead.every((id) => (order.get(id) ?? Infinity) < keptAt) ? checkpointedHead : undefined;
 		const est = calibratedEstimate(ctx);
-		const budget = headBudget(window, HEAD_SHARE, reserveTokens(), keepRecentTokens());
+		// what may stay verbatim so that the context restarts with enough room before the next compaction
+		const { head: budget, recent: recentBudget } = budgets(ctx);
 		const fresh = () => pickHead(branchEntries as any, preparation.firstKeptEntryId, budget, est);
 		// an earlier head is kept while it fits the budget; if not, a shorter start of it (still a cached prefix)
 		const fits = (ids: string[]) => (headMessages(ctx, ids) ?? []).reduce((t, m) => t + est(m), 0) <= budget;
@@ -326,7 +412,11 @@ export default async function inkpen(pi: ExtensionAPI) {
 					return {
 						compaction: {
 							summary: rulesBlock(saved) + text + fileListsSection(readFiles, modifiedFiles),
-							firstKeptEntryId: preparation.firstKeptEntryId,
+							// pi keeps keepRecentTokens counted at about 4 characters per token; here they are real
+							// tokens. The summary was written from the whole conversation, so a later cut loses nothing
+							firstKeptEntryId: trimRecent(branchEntries as any, preparation.firstKeptEntryId, recentBudget, (e) =>
+								e.type === "message" && e.message && (e.message.role as string) !== "system" ? est(e.message as AgentMessage) : 0,
+							),
 							tokensBefore: preparation.tokensBefore,
 							details,
 						},
@@ -583,6 +673,19 @@ export default async function inkpen(pi: ExtensionAPI) {
 		lastPayload = undefined;
 		warnedSwitch = false;
 		compactedAt = 0;
+		// thresholds this session already moved (a resumed session), then the windows that make pi follow them
+		thresholds.clear();
+		judged = undefined;
+		for (const e of branch(ctx)) {
+			if (e.type === "custom" && e.customType === THRESHOLD_ENTRY && typeof e.data?.model === "string" && typeof e.data?.threshold === "number") {
+				thresholds.set(e.data.model, e.data.threshold);
+			}
+		}
+		// a compaction already followed by an answer was judged before this start
+		const m = measure(branch(ctx) as any);
+		judged = m.floor !== undefined ? m.compactionId : undefined;
+		profile = (await fetchProfile()) ?? profile;
+		registerModels(true);
 		updateStatus(ctx);
 	});
 
@@ -602,6 +705,9 @@ export default async function inkpen(pi: ExtensionAPI) {
 		} catch {
 			return;
 		}
+		// Inkwell restarted with other contexts (--ctx auto follows the free VRAM): follow them
+		registerModels(true);
+		adapt(ctx);
 		updateStatus(ctx);
 		// defend the generation speed: compact when the context makes generation slower than MIN_DECODE
 		const tokens = ctx.getContextUsage()?.tokens;
@@ -788,7 +894,15 @@ export default async function inkpen(pi: ExtensionAPI) {
 		};
 	});
 
-	pi.on("turn_end", async (_e, ctx) => updateStatus(ctx));
+	pi.on("turn_end", async (_e, ctx) => {
+		// the first answer after a compaction says how long the context really is now
+		try {
+			adapt(ctx);
+		} catch {
+			// a stale context (print mode shutting down)
+		}
+		updateStatus(ctx);
+	});
 	pi.on("session_compact", async (_e, ctx) => updateStatus(ctx));
 
 	const warnReread = (ctx: ExtensionContext, what: string) => {
@@ -834,9 +948,20 @@ export default async function inkpen(pi: ExtensionAPI) {
 							.map(([k, v]) => `${k} ${fmtTokens(v as number)}`)
 							.join(", ")}`
 					: "",
-				ctx.model ? `pi model: ${ctx.model.provider}/${ctx.model.id} (window ${fmtTokens(ctx.model.contextWindow)})` : "",
-				usage?.tokens != null ? `context used: ${fmtTokens(usage.tokens)} (${Math.round(usage.percent ?? 0)}%)` : "",
+				ctx.model ? `pi model: ${ctx.model.provider}/${ctx.model.id}` : "",
+				usage?.tokens != null ? `context used: ${fmtTokens(usage.tokens)}` : "",
 			];
+			if (isInkwellModel(ctx.model)) {
+				const z = sizing(ctx);
+				const b = budgets(ctx);
+				lines.push(
+					`compaction point: ${fmtTokens(z.threshold)} of ${fmtTokens(z.window)} (starts at ${Math.round(COMPACT_AT * 100)}%, highest ${fmtTokens(z.ceil)}); room wanted after a compaction: ${fmtTokens(z.room)}${z.m.largestStep ? ` (largest step seen ${fmtTokens(z.m.largestStep)})` : ""}`,
+				);
+				if (z.m.floor !== undefined) lines.push(`after the last compaction the context restarted at ${fmtTokens(z.m.floor)} tokens: ${fmtTokens(Math.max(0, z.threshold - z.m.floor))} of room`);
+				lines.push(`next compaction keeps verbatim: opening up to ${fmtTokens(b.head)}, recent messages up to ${fmtTokens(b.recent)} (real tokens)`);
+				const e = profile?.engine;
+				if (e?.context) lines.push(`Inkwell engine: context ${fmtTokens(e.context)}, prompt chunk ${e.prefill_chunk ?? "?"}, experts in RAM ${(e.experts_in_ram_gib ?? 0).toFixed(2)} GiB`);
+			}
 			if (usage?.tokens && mode) {
 				const s = rereadSeconds(profile, mode, usage.tokens);
 				if (s) lines.push(`full re-read on ${mode}: ${fmtSeconds(s)}; in-place compaction reads only the instruction`);
