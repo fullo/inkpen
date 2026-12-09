@@ -70,6 +70,20 @@ test("bash: Windows options with / are not paths (taskkill /PID 1234 /F), but a 
 	assert.ok(checkCall("bash", { command: "ls /F" }, wsb, WCWD, WHOME).block, "for other programs /F is drive F:");
 });
 
+test("bash: quoted code and patterns are not paths (false positives of 9/12)", () => {
+	for (const command of [
+		'grep -n "layers / special keys" src/keycodes.mjs',
+		'grep -n "// special" src/keycodes.mjs',
+		`node -e "const s = '// Plain keycode'; console.log(s)"`,
+		`node -e "console.log('TD(LSFT_PAREN)/MO(FN1)'.split('/'))"`,
+		'grep -n "/" src/model.mjs',
+	]) assert.equal(checkCall("bash", { command }, wsb, WCWD, WHOME).block, undefined, command);
+	// a quoted single path is still a path
+	assert.ok(checkCall("bash", { command: 'cat "/c/Users/fullo/.pi/agent/auth.json"' }, wsb, WCWD, WHOME).block);
+	assert.ok(checkCall("bash", { command: "find '/' -name x" }, wsb, WCWD, WHOME).block, "quoted / for find, ls, cd... is the root");
+	assert.ok(checkCall("bash", { command: "find / -name x" }, wsb, WCWD, WHOME).block);
+});
+
 test("bashPaths ignores URLs and /dev/null", () => {
 	assert.deepEqual(bashPaths("curl https://x.y/a/b 2>/dev/null"), []);
 	assert.deepEqual(bashPaths("ls /etc"), ["/etc"]);

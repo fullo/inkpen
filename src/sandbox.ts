@@ -104,16 +104,68 @@ const ALWAYS_OK = new Set(["/dev/null", "/dev/stdout", "/dev/stderr"]);
 /** Windows programs whose options start with "/" (taskkill /PID 12 /F): those words are options, not paths. */
 const WIN_SLASH_OPTIONS = /^(taskkill|tasklist|netstat|findstr|where|cmd|ipconfig|robocopy|xcopy|schtasks|sc|attrib|icacls|wmic|chcp|timeout)(\.exe)?$/i;
 
-/** Words of a shell command that look like paths outside the working folder (absolute, ~, $HOME, or with ..). */
+/** Shell words with quotes removed; `quoted` tells whether any part of the word was inside quotes. */
+export function shellWords(command: string): { text: string; quoted: boolean; separator?: boolean }[] {
+	const out: { text: string; quoted: boolean; separator?: boolean }[] = [];
+	let cur = "";
+	let quoted = false;
+	let inWord = false;
+	let q: string | undefined;
+	const end = () => {
+		if (inWord) out.push({ text: cur, quoted });
+		cur = "";
+		quoted = false;
+		inWord = false;
+	};
+	for (let i = 0; i < command.length; i++) {
+		const c = command[i];
+		if (q) {
+			if (c === q) q = undefined;
+			else if (c === "\\" && q === '"' && i + 1 < command.length) cur += command[++i];
+			else cur += c;
+			continue;
+		}
+		if (c === "'" || c === '"') {
+			q = c;
+			quoted = true;
+			inWord = true;
+		} else if (/\s/.test(c) || "<>()`,".includes(c)) end();
+		else if (c === ";" || c === "|" || c === "&" || c === "\n") {
+			end();
+			out.push({ text: c, quoted: false, separator: true });
+		} else {
+			cur += c;
+			inWord = true;
+		}
+	}
+	end();
+	return out;
+}
+
+/**
+ * Words of a shell command that look like paths outside the working folder (absolute, ~, $HOME, or with ..).
+ * A quoted word is checked only if it is a single path-like word: quoted text with spaces is code or a pattern
+ * (grep "layers / special", node -e "...// comment..."), not a path. A quoted "/" or "//" alone is a pattern too.
+ */
 export function bashPaths(command: string): string[] {
 	const out: string[] = [];
-	for (const segment of command.split(/;|\|\||&&|\||\n/)) {
-		const words = segment.trim().split(/[\s<>()`,]+/).filter(Boolean);
-		const winOptions = words.length > 0 && WIN_SLASH_OPTIONS.test(words[0].replace(/^.*[\\/]/, ""));
-		for (const raw of words) {
-			if (winOptions && /^\/[A-Za-z?][\w:]*$/.test(raw)) continue;
-			out.push(...pathWords(raw));
+	let first = true;
+	let winOptions = false;
+	let fileCommand = false;
+	for (const w of shellWords(command)) {
+		if (w.separator) {
+			first = true;
+			continue;
 		}
+		if (first) {
+			const name = w.text.replace(/^.*[\\/]/, "");
+			winOptions = WIN_SLASH_OPTIONS.test(name);
+			fileCommand = /^(find|ls|cd|du|tree|cat|cp|mv|rm|head|tail|stat)$/.test(name);
+			first = false;
+		}
+		if (winOptions && /^\/[A-Za-z?][\w:]*$/.test(w.text)) continue;
+		if (w.quoted && (/\s/.test(w.text) || (/^\/+$/.test(w.text) && !fileCommand))) continue;
+		out.push(...pathWords(w.text));
 	}
 	return out;
 }
@@ -121,7 +173,7 @@ export function bashPaths(command: string): string[] {
 function pathWords(raw: string): string[] {
 	const out: string[] = [];
 	for (const part of raw.split("=")) {
-		const w = part.replace(/^["']+|["']+$/g, "");
+		const w = part;
 		if (!w || w.includes("://") || ALWAYS_OK.has(w)) continue;
 		if (/^(\/|~|\$\{?HOME\}?)/.test(w) || isWindowsPath(w) || /(^|[\\/])\.\.([\\/]|$)/.test(w)) out.push(w);
 	}
