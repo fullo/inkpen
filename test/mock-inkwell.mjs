@@ -86,6 +86,7 @@ createServer((req, res) => {
 		else if (last.role === "user" && u.startsWith("FETCH:")) tool("web_fetch", { url: u.slice(6).trim() });
 		else if (last.role === "user" && u.startsWith("DELEGATE:")) tool("delegate", { task: u.slice(9).trim() });
 		else if (last.role === "user" && u.startsWith("SEARCH:")) tool("corpus_search", { query: u.slice(7).trim() });
+		else if (last.role === "user" && u.startsWith("BASH:")) tool("bash", { command: u.slice(5).trim() });
 		else if (last.role === "user" && (u.startsWith("LOOP:") || u.startsWith("REPEAT:"))) {
 			// LOOP: a thinking loop; REPEAT: an answer that repeats itself (seen with the real model on 4/12)
 			const field = u.startsWith("LOOP:") ? "reasoning_content" : "content";

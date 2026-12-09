@@ -124,6 +124,33 @@ prompt makes it read everything again. In practice:
    across compactions, the rest is summarized when the speed budget is reached.
 5. **Decisions in `save_rule`.** Anything that must hold for the whole work survives every compaction word for word.
 
+## Sandbox per project (allowed folders and bash timeout)
+
+pi has no sandbox of its own. Its security page says: "The working folder controls resource discovery and the
+default location for tools, but it does not prevent commands from accessing other paths available to the Pi
+process" (pi `docs/security.md`), and its bash tool has "no default timeout". On 9/12 a pi session searched the
+whole disk with `find /` for 49 minutes while it was supposed to work in one project folder.
+
+Inkpen can limit pi's tools to the folders a project allows. Put this file in the project, as the user:
+
+```json
+// .pi/inkpen-sandbox.json
+{ "allow": [".", "C:/Users/me/AppData/Local/Temp"], "bashTimeout": 120, "bashTimeoutMax": 600 }
+```
+
+or set `INKPEN_SANDBOX_ALLOW=".;C:/Users/me/AppData/Local/Temp"` (and `INKPEN_BASH_TIMEOUT`,
+`INKPEN_BASH_TIMEOUT_MAX`). `INKPEN_SANDBOX=off` turns it off. With neither, nothing changes.
+
+- `read`, `write`, `edit`, `ls`, `grep`, `find`: a path outside the allowed folders is blocked, and the model is
+  told why. Paths can be written as `C:\x`, `C:/x`, Git Bash `/c/x`, `~` or `$HOME`.
+- `bash`: a command that names a path outside the allowed folders (absolute, `~`, `$HOME`, or with `..`) is
+  blocked. A command without a timeout gets `bashTimeout` seconds; a longer one is cut to `bashTimeoutMax`.
+- The model cannot change `.pi/inkpen-sandbox.json`.
+
+It is a guard rail for an agent that is trying to do its job, not a security boundary: a script, a variable or a
+program started by bash can still reach other files. For a real boundary run pi in a container or a VM (pi
+`docs/containerization.md`). Tested with real pi 1.7 and a mock model: `npm run e2e:sandbox`.
+
 ## Limits
 
 - With Inkwell 0.4 or later, Inkpen marks the end of the opening with `cache_control`, so Inkwell keeps a

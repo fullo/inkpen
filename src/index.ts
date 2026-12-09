@@ -34,6 +34,8 @@ import { search } from "./corpus.ts";
 import { appendFileSync } from "node:fs";
 import { ANSWER_NUDGE, DEFAULT_WATCH, LOOP_NUDGE, newStats, RepeatedCalls, statsReport, ThinkingWatch } from "./loops.ts";
 import { fetchPage } from "./fetch.ts";
+import { checkCall, loadSandbox, type Sandbox } from "./sandbox.ts";
+import { homedir } from "node:os";
 import { feedback, UnreadableCalls, unreadableError } from "./unreadable.ts";
 import { assistantAsOpenAI, BTW_INSTRUCTION, runDelegate } from "./side.ts";
 import { decodeAt, decodeLine, tokensForSpeed } from "./speed.ts";
@@ -695,6 +697,30 @@ export default async function inkpen(pi: ExtensionAPI) {
 				if (ctx.hasUI) ctx.ui.notify("Inkpen: the loop was stopped; ask for the answer when ready.", "warning");
 			}
 		}, 50);
+	});
+
+	// --- sandbox: per-project allowed folders and a default bash timeout (see src/sandbox.ts) ----------------
+	let sandbox: Sandbox | undefined | null = null; // null = not loaded yet
+	const sandboxFor = (ctx: ExtensionContext): Sandbox | undefined => {
+		if (sandbox === null) {
+			sandbox = loadSandbox(ctx.cwd, homedir());
+			if (sandbox && ctx.hasUI) ctx.ui.notify(`Inkpen sandbox (${sandbox.source}): ${sandbox.allow.join(", ")}; bash timeout ${sandbox.bashTimeout}s`, "info");
+		}
+		return sandbox;
+	};
+	pi.on("session_start", async (_e, ctx) => {
+		sandbox = null;
+		sandboxFor(ctx);
+	});
+	pi.on("tool_call", async (e, ctx) => {
+		const sb = sandboxFor(ctx);
+		if (!sb) return undefined;
+		const v = checkCall(e.toolName, e.input as Record<string, unknown>, sb, ctx.cwd, homedir());
+		if (v.block) {
+			loopEvent(ctx, "sandbox-block", { tool: e.toolName }, v.block, "warning");
+			return { block: true, reason: v.block };
+		}
+		return undefined;
 	});
 
 	pi.on("tool_call", async (e, ctx) => {
