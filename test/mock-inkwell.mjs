@@ -65,6 +65,23 @@ createServer((req, res) => {
 			send({ role: "assistant", tool_calls: [{ index: 0, id: `call_${Date.now()}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] });
 			send({}, "tool_calls");
 		};
+		// BADCALL: Inkwell (with fullo/inkwell#37) cannot read the tool call ("timeout" outside "args", one brace too many: seen on the
+		// PC on 8/12) and ends the stream with an error that carries the raw text; once the model has been told,
+		// it answers normally
+		if (u.startsWith("BADCALL:")) {
+			if (last.role === "user" && !u.includes("could not be read")) {
+				send({ role: "assistant", reasoning_content: "I will run the tests." });
+				res.write(`data: ${JSON.stringify({ error: { message: 'tool call JSON is not valid (trailing characters at line 1 column 60); raw text of the tool call: {"name":"bash","args":{"command":"npm test"},"timeout":120}}' } })}\n\ndata: [DONE]\n\n`);
+				return res.end();
+			}
+		}
+		const lastText = text(last.content);
+		if (last.role === "user" && lastText.includes("could not be read")) {
+			send({ role: "assistant", content: "corretto" });
+			send({}, "stop");
+			res.write("data: [DONE]\n\n");
+			return res.end();
+		}
 		if (last.role === "user" && u.startsWith("RULE:")) tool("save_rule", { rule: u.slice(5).trim() });
 		else if (last.role === "user" && u.startsWith("FETCH:")) tool("web_fetch", { url: u.slice(6).trim() });
 		else if (last.role === "user" && u.startsWith("DELEGATE:")) tool("delegate", { task: u.slice(9).trim() });
