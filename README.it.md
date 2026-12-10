@@ -5,24 +5,25 @@
 Un'estensione per [pi](https://github.com/badlogic/pi-mono) che lo fa lavorare bene con
 [Inkwell](https://github.com/fullo/inkwell), un motore di inferenza locale con cache del prefisso.
 
-**Richiede Inkwell 0.6 o successivo** per i numeri di questa pagina. Con i server più vecchi funziona lo stesso:
-Inkpen legge le velocità dal profilo di ciascun server.
+**Pensato per Inkwell 0.7**, da cui vengono i numeri di questa pagina. Con i server più vecchi funziona lo stesso:
+Inkpen legge le velocità dal profilo di ciascun server, e `/inkpen` mostra che cosa ha ottenuto il motore caricato solo
+con Inkwell 0.7 o successivo.
 
 L'obiettivo: lavorare su materiale molto più grande di quello che sta comodo nel contesto (un milione di token di
 libri, appunti e trascrizioni) senza rallentare la generazione. Ogni token generato legge la cache KV dell'intero
-contesto, quindi su una RTX 5060 Ti 16 GB con Inkwell 0.6 e la KV mista predefinita la generazione rallenta così (la
-retta 1/velocità = a + b·n ricavata dalle misure a 32K, 64K e 128K per i pesi precisi e fino a 256K per quelli veloci;
-512K e 1M sono una stima):
+contesto, quindi su una RTX 5060 Ti 16 GB con Inkwell 0.7 e la KV mista predefinita la generazione rallenta così (la
+retta 1/velocità = a + b·n ricavata dalle misure a 32K e 128K per i pesi precisi e a 32K, 128K e 256K per quelli
+veloci; le altre righe sono una stima; misure nella [suite](https://github.com/fullo/inkwell/blob/v0.7.0/docs/measurements/2026-12-09_v0.7-release/suite/results.md)):
 
 | contesto | preciso (NVFP4) | veloce (IQ3) |
 |---|---|---|
-| 32K | 45,5 tok/s | 70,7 tok/s |
-| 128K | 35,4 | 59,4 |
-| 256K | 27,2 | 48,9 |
-| 512K | 18,7 | 36,2 |
-| 1M | 11,5 | 23,8 |
+| 32K | 46,6 tok/s | 70,1 tok/s |
+| 128K | 35,9 | 58,9 |
+| 256K | 27,5 | 48,6 |
+| 512K | 18,7 | 36,0 |
+| 1M | 11,4 | 23,7 |
 
-Anche caricare un testo grande nel contesto richiede tempo: 282 s già per 256K token con i pesi veloci (misurati 928
+Anche caricare un testo grande nel contesto richiede tempo: 280 s già per 256K token con i pesi veloci (misurati 935
 token/s). Per questo Inkpen tiene il materiale
 *raggiungibile* invece che *caricato*: un contesto piccolo e stabile, che il server tiene in cache, le fonti cercate
 quando servono, e una compattazione che non butta via la cache.
@@ -34,7 +35,7 @@ quando servono, e una compattazione che non butta via la cache.
 | **Provider Inkwell** | All'avvio registra i modelli `inkwell/…` leggendo `GET /v1/inkwell/profile`, ognuno con il contesto che il server ha davvero per quella modalità. Non serve la voce in `models.json`. |
 | **Compattazione in loco** | La compattazione di pi rimanda la conversazione vecchia come un prompt nuovo (una rilettura completa: minuti a 100K token) e perde l'inizio della conversazione. Inkpen chiede il riassunto come un turno in più della conversazione in cache (l'ultima richiesta identica più un messaggio, così Inkwell legge solo l'istruzione) e tiene l'inizio (il compito e ciò che è stato letto per primo) parola per parola: dopo la compattazione il prompt comincia ancora con lo stesso `[system][inizio]`. |
 | **Punto di compattazione che si adatta** | Inkwell riserva il contesto una volta sola e un contesto riservato non costa velocità, quindi la finestra resta com'è e Inkpen sposta solo il punto in cui pi compatta. Una sessione comincia a compattare all'80% del contesto di Inkwell (`INKPEN_COMPACT_AT`). Dopo ogni compattazione la prima risposta dice da quanti token il contesto riparte davvero (system prompt, inizio, riassunto, messaggi recenti); se prima della compattazione successiva resta meno del margine che serve alla conversazione (`INKPEN_MIN_ROOM`, oppure il doppio della crescita più grande del prompt tra due risposte, per esempio la lettura di un file grande), il punto si alza, al massimo fino a `finestra - reserveTokens`. Se non basta, la compattazione successiva tiene un inizio più corto e meno messaggi recenti, e Inkpen lo dice. I messaggi recenti che una compattazione tiene sono contati in token reali: pi conta circa 4 caratteri per token, che sul codice è circa la metà del conteggio reale. `/inkpen` mostra il punto, il margine e che cosa terrà la prossima compattazione. |
-| **Budget di velocità** | Compatta quando il contesto renderebbe la generazione più lenta di `INKPEN_MIN_DECODE` token/s (25 di default: circa 310K token con i pesi precisi e, per stima, 970K con quelli veloci), usando le misure del profilo di Inkwell. |
+| **Budget di velocità** | Compatta quando il contesto renderebbe la generazione più lenta di `INKPEN_MIN_DECODE` token/s (25 di default: circa 320K token con i pesi precisi e, per stima, 970K con quelli veloci), usando le misure del profilo di Inkwell. |
 | **`save_rule`** | Uno strumento per le decisioni durature (tono, terminologia, fonti, struttura). Le regole si aggiungono in fondo alla conversazione (nessuna perdita di cache) e restano in un blocco fisso in cima a ogni riassunto. `/rules` le elenca. |
 | **`corpus_search`** | Ricerca BM25 in una cartella di file Markdown, di testo e di sottotitoli: restituisce i passaggi con `file:riga`, così il modello legge venti passaggi invece di libri interi. |
 | **`web_fetch`** | Una pagina web in Markdown (solo il contenuto principale, con Readability di Firefox), tagliata se serve alle sezioni che contengono le parole cercate. Nessuna chiamata al modello. |
