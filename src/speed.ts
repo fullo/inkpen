@@ -3,8 +3,8 @@
  *
  * Every generated token reads the KV of the global-attention layers, so the time per token grows linearly with
  * the tokens in the context: t(n) = a + b·n. Two or more measured runs (e.g. 32K and 128K) fix a and b.
- * On an RTX 5060 Ti 16 GB with Inkwell 0.6 and mixed KV (5 Dec 2026): precise 46.0 / 41.0 / 35.5 tok/s at 32K / 64K /
- * 128K, i.e. about 11.5 tok/s at 1M; fast 70.8 / 66.6 / 59.0 / 49.0 tok/s at 32K / 64K / 128K / 256K, about 24 at 1M.
+ * On an RTX 5060 Ti 16 GB with Inkwell 0.7 and mixed KV (9 Dec 2026): precise 46.6 / 35.9 tok/s at 32K / 128K, i.e.
+ * about 11.4 tok/s at 1M; fast 70.3 / 58.7 / 48.7 tok/s at 32K / 128K / 256K, about 24 at 1M.
  */
 
 import type { Mode, Profile } from "./inkwell.ts";

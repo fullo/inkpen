@@ -5,25 +5,25 @@
 A [pi](https://github.com/badlogic/pi-mono) extension that makes pi work well with
 [Inkwell](https://github.com/fullo/inkwell), a local inference engine with a prefix cache.
 
-**Requires Inkwell 0.6 or later** for the numbers on this page. Older servers still work: Inkpen reads the speeds
-from each server's own profile.
+**Made for Inkwell 0.7**, which the numbers on this page come from. Older servers still work: Inkpen reads the speeds
+from each server's own profile, and `/inkpen` shows what the loaded engine got only with Inkwell 0.7 or later.
 
 The goal: work on material far larger than what fits comfortably in the context (a million tokens of books, notes
 and transcripts) while keeping generation fast. Every generated token reads the KV cache of the whole context, so
-on an RTX 5060 Ti 16 GB with Inkwell 0.6 and the default mixed KV generation slows down like this (the line
-1/speed = a + b·n fitted to measures at 32K, 64K and 128K for the precise weights and up to 256K for the fast ones;
-512K and 1M are extrapolated):
+on an RTX 5060 Ti 16 GB with Inkwell 0.7 and the default mixed KV generation slows down like this (the line
+1/speed = a + b·n fitted to the measures at 32K and 128K for the precise weights and at 32K, 128K and 256K for the fast
+ones; the other rows are extrapolated; measures in the [suite](https://github.com/fullo/inkwell/blob/v0.7.0/docs/measurements/2026-12-09_v0.7-release/suite/results.md)):
 
 | context | precise (NVFP4) | fast (IQ3) |
 |---|---|---|
-| 32K | 45.5 tok/s | 70.7 tok/s |
-| 128K | 35.4 | 59.4 |
-| 256K | 27.2 | 48.9 |
-| 512K | 18.7 | 36.2 |
-| 1M | 11.5 | 23.8 |
+| 32K | 46.6 tok/s | 70.1 tok/s |
+| 128K | 35.9 | 58.9 |
+| 256K | 27.5 | 48.6 |
+| 512K | 18.7 | 36.0 |
+| 1M | 11.4 | 23.7 |
 
-Reading a large text into the context also takes time: 282 s already for 256K tokens on the fast weights (measured
-928 tokens/s). So Inkpen keeps the material *reachable*
+Reading a large text into the context also takes time: 280 s already for 256K tokens on the fast weights (measured
+935 tokens/s). So Inkpen keeps the material *reachable*
 rather than *loaded*: a small, stable context that the server keeps cached, the sources searched on demand, and
 compaction that does not throw the cache away.
 
@@ -34,7 +34,7 @@ compaction that does not throw the cache away.
 | **Inkwell provider** | Registers `inkwell/…` models at startup from `GET /v1/inkwell/profile`, each with the context the server really has for that mode. No `models.json` entry needed. |
 | **In-place compaction** | pi's own compaction re-sends the old conversation as a new prompt (a full re-read: minutes at 100K tokens) and drops the opening of the conversation. Inkpen asks for the summary as one more turn of the cached conversation (the exact last request plus one message, so Inkwell reads only the instruction), and keeps the opening (the task and what was read first) verbatim: after compaction the prompt still starts with the same `[system][opening]`. |
 | **Compaction point that adapts** | Inkwell reserves its context once and a reserved context costs no speed, so the window stays as it is and Inkpen only moves the point where pi compacts. A session starts compacting at 80% of Inkwell's context (`INKPEN_COMPACT_AT`). After every compaction the first answer says how many tokens the context really restarts from (system prompt, opening, summary, recent messages); if less than the room the conversation needs is left before the next compaction (`INKPEN_MIN_ROOM`, or twice the largest growth of the prompt between two answers, such as a large file read), the point moves up, at most to `window - reserveTokens`. If that is not enough, the next compaction keeps a shorter opening and fewer recent messages, and Inkpen says so. The recent messages a compaction keeps are counted in real tokens: pi counts about 4 characters per token, which on code is about half the real count. `/inkpen` shows the point, the room and what the next compaction keeps. |
-| **Speed budget** | Compacts once the context would make generation slower than `INKPEN_MIN_DECODE` tokens/s (default 25: about 310K tokens on the precise weights and, extrapolated, 970K on the fast ones), using the measures in Inkwell's profile. |
+| **Speed budget** | Compacts once the context would make generation slower than `INKPEN_MIN_DECODE` tokens/s (default 25: about 320K tokens on the precise weights and, extrapolated, 970K on the fast ones), using the measures in Inkwell's profile. |
 | **`save_rule`** | A tool for lasting decisions (tone, terminology, sources, structure). Rules are appended to the conversation (no cache loss) and kept in a fixed block at the top of every summary. `/rules` lists them. |
 | **`corpus_search`** | BM25 search over a folder of Markdown, text and subtitle files: returns passages with `file:line`, so the model reads twenty passages instead of whole books. |
 | **`web_fetch`** | A web page as Markdown (main content only, via Firefox's Readability), optionally cut to the sections matching a query. No model call. |
