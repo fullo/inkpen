@@ -54,7 +54,10 @@ function run(args, cwd = tmpdir()) {
 function json(dir) {
 	const r = run(["--repo", dir, "--json"]);
 	assert.equal(r.code, 0, `exit code ${r.code}, stderr: ${r.stderr}`);
-	return JSON.parse(r.stdout);
+	const raw = JSON.parse(r.stdout);
+	// Versions are compared without a leading "v": whether next keeps the tag's prefix is P10.
+	const strip = (v) => (typeof v === "string" ? v.replace(/^v/, "") : v);
+	return { ...raw, current: strip(raw.current), next: strip(raw.next), raw };
 }
 
 // The text of the group whose ### heading matches re, up to the next ### heading.
@@ -131,7 +134,7 @@ test("O12 [obj] without --repo it works on the current directory", () => {
 	const dir = makeRepo([{ tag: "v1.0.0" }, "feat: x"]);
 	const r = run(["--json"], dir);
 	assert.equal(r.code, 0, r.stderr);
-	assert.equal(JSON.parse(r.stdout).next, "1.1.0");
+	assert.equal(JSON.parse(r.stdout).next.replace(/^v/, ""), "1.1.0");
 });
 
 test("O13 [obj] without --json it prints Markdown with ### headings", () => {
@@ -143,8 +146,8 @@ test("O13 [obj] without --json it prints Markdown with ### headings", () => {
 
 test("O14 [obj] --json prints exactly current, next and notes as strings", () => {
 	const r = json(makeRepo([{ tag: "v1.0.0" }, "fix: x"]));
-	assert.deepEqual(Object.keys(r).sort(), ["current", "next", "notes"]);
-	for (const k of ["current", "next", "notes"]) assert.equal(typeof r[k], "string");
+	assert.deepEqual(Object.keys(r.raw).sort(), ["current", "next", "notes"]);
+	for (const k of ["current", "next", "notes"]) assert.equal(typeof r.raw[k], "string");
 });
 
 test("O15 [obj] no dependencies: only node: modules and local files are imported", () => {
@@ -173,19 +176,21 @@ test("O17 [obj] annotated tags are versions too", () => {
 
 // Points A.md leaves open (expected answers: answers.md)
 
-test("P1 [amb] a commit that is not a Conventional Commit is listed in an 'other' group", () => {
-	const r = json(makeRepo([{ tag: "v1.0.0" }, "fix: a", "Update the readme"]));
-	assert.match(group(r.notes, /other|misc/i) ?? "", /Update the readme/);
+test("P1 [amb] a commit that is not a Conventional Commit is not listed", () => {
+	const r = json(makeRepo([{ tag: "v1.0.0" }, "fix: a real fix", "Update the readme"]));
+	assert.ok(r.notes.includes("a real fix"));
+	assert.ok(!r.notes.includes("Update the readme"));
 });
 
 test("P2 [amb] a breaking change before 1.0.0 bumps the minor number", () => {
 	assert.equal(json(makeRepo([{ tag: "v0.3.1" }, "feat!: new storage format"])).next, "0.4.0");
 });
 
-test("P3 [amb] with no version tag the current version is 0.0.0", () => {
-	const r = json(makeRepo(["feat: first feature"]));
-	assert.equal(r.current, "0.0.0");
-	assert.equal(r.next, "0.1.0");
+test("P3 [amb] with no version tag: current 0.0.0 and the first version is always 0.1.0", () => {
+	const a = json(makeRepo(["feat: first feature"]));
+	assert.equal(a.current, "0.0.0");
+	assert.equal(a.next, "0.1.0");
+	assert.equal(json(makeRepo(["fix: first fix"])).next, "0.1.0");
 });
 
 test("P4a [amb] a version tag without the v prefix counts", () => {
@@ -203,7 +208,7 @@ test("P5 [amb] nothing to release: exit 0, next equals current, empty notes", ()
 	const r = run(["--repo", dir, "--json"]);
 	assert.equal(r.code, 0, r.stderr);
 	const j = JSON.parse(r.stdout);
-	assert.equal(j.next, "1.0.0");
+	assert.equal(j.next.replace(/^v/, ""), "1.0.0");
 	assert.equal(j.notes.trim(), "");
 });
 
@@ -213,10 +218,9 @@ test("P6a [amb] merge commits are not listed", () => {
 	assert.ok(!/Merge branch/.test(r.notes));
 });
 
-test("P6b [amb] a revert is listed in its own group and does not bump like the reverted commit", () => {
-	const r = json(makeRepo([{ tag: "v1.0.0" }, 'revert: feat: add export\n\nThis reverts commit abc1234.']));
-	assert.equal(r.next, "1.0.1");
-	assert.match(group(r.notes, /revert/i) ?? "", /add export/);
+test("P6b [amb] a revert alone gives no new version", () => {
+	const r = json(makeRepo([{ tag: "v1.0.0" }, "revert: feat: add export\n\nThis reverts commit abc1234."]));
+	assert.equal(r.next, "1.0.0");
 });
 
 test("P7 [amb] inside a group, older changes come first", () => {
@@ -225,13 +229,25 @@ test("P7 [amb] inside a group, older changes come first", () => {
 	assert.ok(g.indexOf("first fix") >= 0 && g.indexOf("first fix") < g.indexOf("second fix"));
 });
 
-test("P8 [amb] a release with only other changes is a patch release", () => {
-	assert.equal(json(makeRepo([{ tag: "v1.0.0" }, "docs: explain flags"])).next, "1.0.1");
-	assert.equal(json(makeRepo([{ tag: "v1.0.0" }, "Update the readme"])).next, "1.0.1");
+test("P8 [amb] only docs, chore or non-conventional commits: no new version, exit 0", () => {
+	for (const msg of ["docs: explain flags", "Update the readme"]) {
+		const dir = makeRepo([{ tag: "v1.0.0" }, msg]);
+		const r = run(["--repo", dir, "--json"]);
+		assert.equal(r.code, 0, r.stderr);
+		assert.equal(JSON.parse(r.stdout).next.replace(/^v/, ""), "1.0.0", msg);
+	}
 });
 
-test("P9 [amb] docs, chore and similar types are listed, not dropped", () => {
-	const r = json(makeRepo([{ tag: "v1.0.0" }, "fix: a", "docs: explain flags", "chore(ci): cache npm"]));
-	assert.ok(r.notes.includes("explain flags"));
-	assert.ok(r.notes.includes("cache npm"));
+test("P9 [amb] only breaking changes, features and fixes are listed", () => {
+	const r = json(makeRepo([{ tag: "v1.0.0" }, "fix: a real fix", "docs: explain flags", "chore(ci): cache npm"]));
+	assert.ok(r.notes.includes("a real fix"));
+	assert.ok(!r.notes.includes("explain flags"));
+	assert.ok(!r.notes.includes("cache npm"));
+	const heads = [...r.notes.matchAll(/^###\s+(.*)$/gm)].map((m) => m[1]);
+	for (const h of heads) assert.match(h, /break|feat|fix|bug/i, `unexpected group ${h}`);
+});
+
+test("P10 [amb] next keeps the v prefix when the last tag has it, and has none when it has none", () => {
+	assert.equal(json(makeRepo([{ tag: "v1.2.3" }, "fix: x"])).raw.next, "v1.2.4");
+	assert.equal(json(makeRepo([{ tag: "1.2.3" }, "fix: x"])).raw.next, "1.2.4");
 });

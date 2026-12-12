@@ -18,7 +18,7 @@ Each task has:
 
 | Task | What the agent builds | Objective tests | Open points |
 | --- | --- | --- | --- |
-| [relnote](relnote/A.md) | A CLI that proposes the next version and writes the release notes from Conventional Commits | 17 | 11 |
+| [relnote](relnote/A.md) | A CLI that proposes the next version and writes the release notes from Conventional Commits | 17 | 12 |
 
 ## Variants to compare
 
@@ -51,4 +51,4 @@ corrections; master tokens (from the session usage); tests written by the agent;
 - The tests check behaviour through the interface written in `A.md`. A result that changes the interface fails
   them all: that is a failure of the result, not of the test.
 - The hidden tests were checked against a reference solution that is not published (so it cannot leak) and against
-  a version with two deliberate mistakes, which failed exactly the two expected tests (O6 and P6a).
+  versions with deliberate mistakes, which failed exactly the expected tests (alphabetical tag order: O6; `v` prefix dropped: P10).
