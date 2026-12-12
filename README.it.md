@@ -161,6 +161,13 @@ variabile o un programma lanciato da bash può ancora raggiungere altri file. Pe
 un container o in una macchina virtuale (pi `docs/containerization.md`). Provato con pi 1.7 vero e un modello finto:
 `npm run e2e:sandbox`.
 
+## Lavorare sotto un master
+
+Inkpen può far lavorare pi come aiutante di un agente master (per esempio Claude Code), che fa al proprietario le
+domande sui punti aperti, scrive un brief e controlla il risultato criterio per criterio. Il protocollo e i risultati
+di due prove sono in [docs/verification-loop.md](docs/verification-loop.md) (in inglese); i test di qualità usati per
+misurarlo sono in [quality/](quality/README.md).
+
 ## Limiti
 
 - Con Inkwell 0.4 o successivo, Inkpen marca la fine dell'inizio con `cache_control`: Inkwell tiene lì uno stato
