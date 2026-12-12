@@ -5,25 +5,25 @@
 A [pi](https://github.com/badlogic/pi-mono) extension that makes pi work well with
 [Inkwell](https://github.com/fullo/inkwell), a local inference engine with a prefix cache.
 
-**Made for Inkwell 0.7**, which the numbers on this page come from. Older servers still work: Inkpen reads the speeds
+**Made for Inkwell 0.7**; the numbers on this page come from Inkwell 0.7.4. Older servers still work: Inkpen reads the speeds
 from each server's own profile, and `/inkpen` shows what the loaded engine got only with Inkwell 0.7 or later.
 
 The goal: work on material far larger than what fits comfortably in the context (a million tokens of books, notes
 and transcripts) while keeping generation fast. Every generated token reads the KV cache of the whole context, so
-on an RTX 5060 Ti 16 GB with Inkwell 0.7 and the default mixed KV generation slows down like this (the line
+on an RTX 5060 Ti 16 GB with Inkwell 0.7.4 and the default mixed KV generation slows down like this (the line
 1/speed = a + b·n fitted to the measures at 32K and 128K for the precise weights and at 32K, 128K and 256K for the fast
-ones; the other rows are extrapolated; measures in the [suite](https://github.com/fullo/inkwell/blob/v0.7.0/docs/measurements/2026-12-09_v0.7-release/suite/results.md)):
+ones; the other rows are extrapolated; measures in the [release measurements](https://github.com/fullo/inkwell/blob/v0.7.4/docs/measurements/2026-12-12_v0.7.4-release/results.md)):
 
 | context | precise (NVFP4) | fast (IQ3) |
 |---|---|---|
-| 32K | 46.6 tok/s | 70.1 tok/s |
-| 128K | 35.9 | 58.9 |
-| 256K | 27.5 | 48.6 |
-| 512K | 18.7 | 36.0 |
-| 1M | 11.4 | 23.7 |
+| 32K | 62.2 tok/s | 70.1 tok/s |
+| 128K | 49.3 | 59.0 |
+| 256K | 38.6 | 48.7 |
+| 512K | 26.9 | 36.1 |
+| 1M | 16.8 | 23.8 |
 
 Reading a large text into the context also takes time: 280 s already for 256K tokens on the fast weights (measured
-935 tokens/s). So Inkpen keeps the material *reachable*
+929 tokens/s). So Inkpen keeps the material *reachable*
 rather than *loaded*: a small, stable context that the server keeps cached, the sources searched on demand, and
 compaction that does not throw the cache away.
 
