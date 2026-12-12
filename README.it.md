@@ -5,25 +5,25 @@
 Un'estensione per [pi](https://github.com/badlogic/pi-mono) che lo fa lavorare bene con
 [Inkwell](https://github.com/fullo/inkwell), un motore di inferenza locale con cache del prefisso.
 
-**Pensato per Inkwell 0.7**, da cui vengono i numeri di questa pagina. Con i server più vecchi funziona lo stesso:
+**Pensato per Inkwell 0.7**; i numeri di questa pagina vengono da Inkwell 0.7.4. Con i server più vecchi funziona lo stesso:
 Inkpen legge le velocità dal profilo di ciascun server, e `/inkpen` mostra che cosa ha ottenuto il motore caricato solo
 con Inkwell 0.7 o successivo.
 
 L'obiettivo: lavorare su materiale molto più grande di quello che sta comodo nel contesto (un milione di token di
 libri, appunti e trascrizioni) senza rallentare la generazione. Ogni token generato legge la cache KV dell'intero
-contesto, quindi su una RTX 5060 Ti 16 GB con Inkwell 0.7 e la KV mista predefinita la generazione rallenta così (la
+contesto, quindi su una RTX 5060 Ti 16 GB con Inkwell 0.7.4 e la KV mista predefinita la generazione rallenta così (la
 retta 1/velocità = a + b·n ricavata dalle misure a 32K e 128K per i pesi precisi e a 32K, 128K e 256K per quelli
-veloci; le altre righe sono una stima; misure nella [suite](https://github.com/fullo/inkwell/blob/v0.7.0/docs/measurements/2026-12-09_v0.7-release/suite/results.md)):
+veloci; le altre righe sono una stima; misure nelle [misure di release](https://github.com/fullo/inkwell/blob/v0.7.4/docs/measurements/2026-12-12_v0.7.4-release/results.md)):
 
 | contesto | preciso (NVFP4) | veloce (IQ3) |
 |---|---|---|
-| 32K | 46,6 tok/s | 70,1 tok/s |
-| 128K | 35,9 | 58,9 |
-| 256K | 27,5 | 48,6 |
-| 512K | 18,7 | 36,0 |
-| 1M | 11,4 | 23,7 |
+| 32K | 62,2 tok/s | 70,1 tok/s |
+| 128K | 49,3 | 59,0 |
+| 256K | 38,6 | 48,7 |
+| 512K | 26,9 | 36,1 |
+| 1M | 16,8 | 23,8 |
 
-Anche caricare un testo grande nel contesto richiede tempo: 280 s già per 256K token con i pesi veloci (misurati 935
+Anche caricare un testo grande nel contesto richiede tempo: 280 s già per 256K token con i pesi veloci (misurati 929
 token/s). Per questo Inkpen tiene il materiale
 *raggiungibile* invece che *caricato*: un contesto piccolo e stabile, che il server tiene in cache, le fonti cercate
 quando servono, e una compattazione che non butta via la cache.
