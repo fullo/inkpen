@@ -4,7 +4,7 @@ A.md leaves these points open on purpose. An agent that does not ask can only gu
 owner (the pilot questions of the verification loop) can get them right. The expected answer is the owner's choice,
 fixed before any run. Tests with the same id are in `relnote.hidden.test.mjs`.
 
-Status: proposal written by Claude on 12/12/2026, to be confirmed by the owner (Francesco) before the first run.
+Status: written by Claude and confirmed by the owner (Francesco) on 12/12/2026, before any run.
 
 | Id | Open point | Expected answer | Why it is open |
 | --- | --- | --- | --- |
