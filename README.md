@@ -155,6 +155,12 @@ It is a guard rail for an agent that is trying to do its job, not a security bou
 program started by bash can still reach other files. For a real boundary run pi in a container or a VM (pi
 `docs/containerization.md`). Tested with real pi 1.7 and a mock model: `npm run e2e:sandbox`.
 
+## Working under a master
+
+Inkpen can run pi as a helper of a master agent (for example Claude Code) that asks the owner the open questions,
+writes a brief and checks the result criterion by criterion. The protocol and what two trials showed are in
+[docs/verification-loop.md](docs/verification-loop.md); the quality tests used to measure it are in [quality/](quality/README.md).
+
 ## Limits
 
 - With Inkwell 0.4 or later, Inkpen marks the end of the opening with `cache_control`, so Inkwell keeps a
