@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { checkpointsOf, completionText, inPlaceRequest, insertHead, markHeadEnd, pickHead, rulesBlock } from "../src/compaction.ts";
 import { chunkText, search } from "../src/corpus.ts";
 import { htmlToMarkdown, selectSections } from "../src/fetch.ts";
-import { modeOfModelId, type Profile, providerModels, rereadSeconds, supportsCheckpoints } from "../src/inkwell.ts";
+import { apiKey, authHeaders, modeOfModelId, type Profile, providerModels, rereadSeconds, supportsCheckpoints } from "../src/inkwell.ts";
 import { decodeAt, decodeLine, tokensForSpeed } from "../src/speed.ts";
 
 // measures from inkwell-profile.json on TELETRAN-1 (2 Dec 2026), KV "mix"
@@ -165,4 +165,14 @@ test("tokenRatio: real / estimated, clamped to [1, 3]", async () => {
 	assert.equal(tokenRatio(undefined, 100), 1);
 	assert.equal(tokenRatio(50, 100), 1);
 	assert.equal(tokenRatio(1000, 100), 3);
+});
+
+test("the Inkwell key comes from INKWELL_API_KEY, any value on the same machine", () => {
+	const saved = process.env.INKWELL_API_KEY;
+	delete process.env.INKWELL_API_KEY;
+	assert.equal(apiKey(), "inkwell");
+	process.env.INKWELL_API_KEY = "0123456789abcdef0123";
+	assert.deepEqual(authHeaders(), { Authorization: "Bearer 0123456789abcdef0123" });
+	if (saved === undefined) delete process.env.INKWELL_API_KEY;
+	else process.env.INKWELL_API_KEY = saved;
 });

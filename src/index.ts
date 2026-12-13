@@ -43,6 +43,8 @@ import { assistantAsOpenAI, BTW_INSTRUCTION, runDelegate } from "./side.ts";
 import { decodeAt, decodeLine, tokensForSpeed } from "./speed.ts";
 import { baseThreshold, ceiling, effectiveWindow, floorBudgets, measure, moveThreshold, neededRoom, trimRecent } from "./threshold.ts";
 import {
+	apiKey,
+	authHeaders,
 	baseUrl,
 	fetchProfile,
 	isInkwellModel,
@@ -224,7 +226,7 @@ export default async function inkpen(pi: ExtensionAPI) {
 		const key = JSON.stringify(models.map((m) => [m.id, m.contextWindow]));
 		if (key === registered) return;
 		registered = key;
-		pi.registerProvider(PROVIDER, { name: "Inkwell", baseUrl: `${baseUrl()}/v1`, apiKey: "inkwell", api: "openai-completions", models });
+		pi.registerProvider(PROVIDER, { name: "Inkwell", baseUrl: `${baseUrl()}/v1`, apiKey: apiKey(), api: "openai-completions", models });
 	};
 
 	// at load pi's settings cannot be read yet: the real windows now, the thresholds at session_start
@@ -398,7 +400,7 @@ export default async function inkpen(pi: ExtensionAPI) {
 				const t0 = Date.now();
 				const r = await fetch(`${baseUrl()}/v1/chat/completions`, {
 					method: "POST",
-					headers: { "Content-Type": "application/json", Authorization: "Bearer inkwell" },
+					headers: { "Content-Type": "application/json", ...authHeaders() },
 					body: JSON.stringify(body),
 					signal,
 				});
@@ -604,7 +606,7 @@ export default async function inkpen(pi: ExtensionAPI) {
 				const r = await exclusive(() =>
 					fetch(`${baseUrl()}/v1/chat/completions`, {
 						method: "POST",
-						headers: { "Content-Type": "application/json", Authorization: "Bearer inkwell" },
+						headers: { "Content-Type": "application/json", ...authHeaders() },
 						body: JSON.stringify(body),
 					}),
 				);

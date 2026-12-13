@@ -104,6 +104,7 @@ scade, e le richieste di riscaldamento terrebbero solo occupata la GPU).
 | variabile | default | |
 |---|---|---|
 | `INKWELL_URL` | `http://127.0.0.1:8085` | server Inkwell |
+| `INKWELL_API_KEY` | nessuna | la chiave di un Inkwell che ascolta in rete (`inkwell serve --host 0.0.0.0 --api-key CHIAVE`, Inkwell 0.8); va in `Authorization: Bearer` a ogni richiesta. Non serve per un Inkwell sulla stessa macchina |
 | `INKPEN_MIN_DECODE` | `25` | velocità di generazione da difendere, token/s (`0`: compatta solo vicino al limite del contesto) |
 | `INKPEN_HEAD_SHARE` | `0.25` | quota del contesto che l'inizio tenuto parola per parola può occupare |
 | `INKPEN_COMPACT_AT` | `0.8` | dove una sessione comincia a compattare, come quota del contesto di Inkwell (`1`: il punto di pi, `finestra - reserveTokens`) |
