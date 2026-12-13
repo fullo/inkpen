@@ -39,9 +39,22 @@ export function baseUrl(): string {
 	return (process.env.INKWELL_URL ?? "http://127.0.0.1:8085").replace(/\/+$/, "").replace(/\/v1$/, "");
 }
 
+/**
+ * The key Inkwell asks for when it listens on the network (`inkwell serve --api-key`, Inkwell 0.8). On this
+ * machine (127.0.0.1) Inkwell needs none, and any value is accepted.
+ */
+export function apiKey(): string {
+	return process.env.INKWELL_API_KEY || "inkwell";
+}
+
+/** Headers of every request Inkpen sends to Inkwell itself. */
+export function authHeaders(): Record<string, string> {
+	return { Authorization: `Bearer ${apiKey()}` };
+}
+
 export async function fetchProfile(url = baseUrl(), timeoutMs = 1500): Promise<Profile | undefined> {
 	try {
-		const r = await fetch(`${url}/v1/inkwell/profile`, { signal: AbortSignal.timeout(timeoutMs) });
+		const r = await fetch(`${url}/v1/inkwell/profile`, { headers: authHeaders(), signal: AbortSignal.timeout(timeoutMs) });
 		if (!r.ok) return undefined;
 		return (await r.json()) as Profile;
 	} catch {

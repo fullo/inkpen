@@ -102,6 +102,7 @@ warming requests would only keep the GPU busy).
 | variable | default | |
 |---|---|---|
 | `INKWELL_URL` | `http://127.0.0.1:8085` | Inkwell server |
+| `INKWELL_API_KEY` | none | the key of an Inkwell that listens on the network (`inkwell serve --host 0.0.0.0 --api-key KEY`, Inkwell 0.8); sent as `Authorization: Bearer` with every request. Not needed for an Inkwell on the same machine |
 | `INKPEN_MIN_DECODE` | `25` | generation speed to defend, tokens/s (`0`: compact only near the context window) |
 | `INKPEN_HEAD_SHARE` | `0.25` | share of the context window the verbatim opening may take |
 | `INKPEN_COMPACT_AT` | `0.8` | where a session starts compacting, as a share of Inkwell's context (`1`: pi's own point, `window - reserveTokens`) |
