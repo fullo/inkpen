@@ -28,6 +28,9 @@ export interface Profile {
 	checkpoints?: Record<string, unknown> | null;
 	/** Inkwell 0.7+: what the loaded engine really got. */
 	engine?: { mode?: Mode; context?: number; prefill_chunk?: number; experts_in_ram_gib?: number; all_in_vram?: boolean } | null;
+	/** Inkwell 0.8: the session in VRAM, and what the engine is doing between requests (for example a save) */
+	session?: string | null;
+	activity?: string | null;
 }
 
 /** Whether the server honours cache_control marks (Inkwell 0.4+). */
@@ -47,9 +50,25 @@ export function apiKey(): string {
 	return process.env.INKWELL_API_KEY || "inkwell";
 }
 
+let session: string | undefined;
+
+/** The Inkwell session (project) of this pi session, sent as X-Inkwell-Session (see src/session.ts). */
+export function setSession(name: string | undefined): void {
+	session = name;
+}
+
+export function currentSession(): string | undefined {
+	return session;
+}
+
+/** The session header alone (also given to pi for the requests of the model). */
+export function sessionHeaders(): Record<string, string> {
+	return session ? { "X-Inkwell-Session": session } : {};
+}
+
 /** Headers of every request Inkpen sends to Inkwell itself. */
 export function authHeaders(): Record<string, string> {
-	return { Authorization: `Bearer ${apiKey()}` };
+	return { Authorization: `Bearer ${apiKey()}`, ...sessionHeaders() };
 }
 
 export async function fetchProfile(url = baseUrl(), timeoutMs = 1500): Promise<Profile | undefined> {
