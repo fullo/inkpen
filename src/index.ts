@@ -55,8 +55,12 @@ import {
 	providerModels,
 	realWindow,
 	rereadSeconds,
+	currentSession,
+	sessionHeaders,
+	setSession,
 	supportsCheckpoints,
 } from "./inkwell.ts";
+import { sessionName } from "./session.ts";
 
 const RULE_ENTRY = "inkpen-rule";
 const STATUS_KEY = "inkpen";
@@ -223,12 +227,14 @@ export default async function inkpen(pi: ExtensionAPI) {
 	 */
 	const registerModels = (settingsReady: boolean) => {
 		const models = providerModels(profile, settingsReady ? (id, window) => effectiveWindow(thresholdOf(id, window), reserveTokens(id), window) : undefined);
-		const key = JSON.stringify(models.map((m) => [m.id, m.contextWindow]));
+		const key = JSON.stringify([currentSession(), models.map((m) => [m.id, m.contextWindow])]);
 		if (key === registered) return;
 		registered = key;
-		pi.registerProvider(PROVIDER, { name: "Inkwell", baseUrl: `${baseUrl()}/v1`, apiKey: apiKey(), api: "openai-completions", models });
+		pi.registerProvider(PROVIDER, { name: "Inkwell", baseUrl: `${baseUrl()}/v1`, apiKey: apiKey(), api: "openai-completions", headers: sessionHeaders(), models });
 	};
 
+	// the project of this pi session for Inkwell (Inkwell 0.8): the folder pi runs in, again at session_start
+	setSession(sessionName(process.cwd()));
 	// at load pi's settings cannot be read yet: the real windows now, the thresholds at session_start
 	registerModels(false);
 
@@ -689,9 +695,46 @@ export default async function inkpen(pi: ExtensionAPI) {
 		// a compaction already followed by an answer was judged before this start
 		const m = measure(branch(ctx) as any);
 		judged = m.floor !== undefined ? m.compactionId : undefined;
+		setSession(sessionName(ctx.cwd));
 		profile = (await fetchProfile()) ?? profile;
 		registerModels(true);
 		updateStatus(ctx);
+	});
+
+	// --- Inkwell sessions (Inkwell 0.8): say when a request waits, save the project when pi closes ----------
+	// Inkwell keeps one project in VRAM: a request of this project can wait while Inkwell saves another one (about
+	// 3 s per GB). While a turn waits for its first token, the status line says what Inkwell is doing.
+	let waitTimer: ReturnType<typeof setInterval> | undefined;
+	const stopWaitWatch = (ctx: ExtensionContext) => {
+		if (waitTimer) clearInterval(waitTimer);
+		waitTimer = undefined;
+		if (ctx.hasUI) ctx.ui.setStatus("inkpen-wait", undefined);
+	};
+	pi.on("turn_start", async (_e, ctx) => {
+		if (!ctx.hasUI || !isInkwellModel(ctx.model) || !currentSession()) return;
+		stopWaitWatch(ctx);
+		const t0 = Date.now();
+		waitTimer = setInterval(async () => {
+			const p = await fetchProfile(baseUrl(), 800);
+			const what = p?.activity;
+			if (!waitTimer) return; // the answer started meanwhile
+			ctx.ui.setStatus("inkpen-wait", what ? `Inkwell: ${what}, waiting ${Math.round((Date.now() - t0) / 1000)} s` : undefined);
+		}, 1000);
+	});
+	pi.on("message_start", async (e, ctx) => {
+		if (e.message.role === "assistant") stopWaitWatch(ctx);
+	});
+	pi.on("turn_end", async (_e, ctx) => stopWaitWatch(ctx));
+	pi.on("session_shutdown", async (_e, ctx) => {
+		stopWaitWatch(ctx);
+		const name = currentSession();
+		if (!name || !isInkwellModel(ctx.model)) return;
+		// save this project now, so that a restart of Inkwell does not lose the turns not saved yet
+		try {
+			await fetch(`${baseUrl()}/v1/inkwell/sessions/${encodeURIComponent(name)}/suspend`, { method: "POST", headers: authHeaders(), signal: AbortSignal.timeout(30000) });
+		} catch {
+			// an Inkwell older than 0.8, or not running: nothing to save
+		}
 	});
 
 	/** Tokens beyond which generation would drop under MIN_DECODE, for the current mode. */
