@@ -2,7 +2,7 @@
 
 How a master agent (for example Claude Code) gets work done by pi with Inkpen on Inkwell, and checks it, so that the
 result is close to what the owner wants. Inkwell is not involved: the loop lives in the master's instructions and in
-pi's supervisor link. Status: protocol written on 12/12/2026 from two trials (below); not yet implemented as a tool.
+pi's supervisor link. Status: protocol written on 12/12/2026 from the trials below; not yet implemented as a tool.
 
 ## Why
 
@@ -61,6 +61,23 @@ Otherwise the master decides, and lists the choice in the delivery so the owner 
 not say what each option brings cannot be answered: in the second trial the owner could not judge 8 choices listed
 without their consequences.
 
+### 5. Interface check
+
+Rule 4 alone is not enough: in the third trial the master asked once and decided alone on the exit code and on the
+`v` prefix, which change the interface and the format. So the master does this check twice: when it writes the brief,
+and again before the delivery, on the code it is about to deliver.
+
+1. List every choice of these kinds, covered or not: exit codes, and when a case is an error or an empty result;
+   what is printed or written (fields, order, prefixes, names, text that other programs may read); how versions,
+   identifiers or files are numbered and named; options and arguments.
+2. For each choice, write who settled it: a source (with the passage), the owner, or nobody. A source settles a
+   choice only if the passage says what to do in that case: in trial 4 the SemVer FAQ says that `v1.2.3` is not a
+   semantic version, but not whether the tool prints the `v`, so that choice was nobody's.
+3. A choice that nobody settled is hard to change later by definition, so it meets condition c of rule 4: ask the
+   owner, all such choices in one message, each with what every option changes for whoever uses the result.
+4. Before the delivery, read the code for choices of these kinds that are missing from the list, and treat them the
+   same way.
+
 ## What the trials showed
 
 One run per variant: these are checks that the method works, not statistical measures.
@@ -69,6 +86,8 @@ One run per variant: these are checks that the method works, not statistical mea
 | --- | --- | --- | --- |
 | 1, 12/12 | Anne Pro 2 configurator, show and edit the original key functions (private repository) | 29 min; 10/15 objective items of a hidden list; 5 defects found by a blind reviewer | 49 min; 11/15; 5 defects; the only one showing inherited functions, but it lost a panel the brief did not ask for |
 | 2, 12/12, Inkwell 0.7.4 | [relnote](../quality/README.md) | 11 min; 17/17 objective tests, 3/12 open points; 7 defects | 13 min; 17/17, 11/12; 4 defects; 36 tests against 21 |
+| 3, 13/12, Inkwell 0.7.4 | relnote, F2: no pilot questions, only rule 4 | (same R as trial 2) | 29 min; 17/17, 7/12; 1 interruption (on P2 and P3); the 5 failed points are choices the master took alone (exit code when nothing is to be released, order in a group, `v` prefix) |
+| 4, 13/12, Inkwell 0.7.4 | relnote, F3: rule 4 + interface check | (same R) | 33 min; 17/17, 11/12; 2 messages to the owner (8 questions on the brief, 4 more found in the code before delivery); failed only P10 (`v` prefix), wrongly taken as settled by a source; 31 tests |
 
 Lessons:
 
@@ -79,6 +98,11 @@ Lessons:
    only when the question comes up in the work. An answer key written in advance is a fragile measure.
 4. The master took 8 open choices on its own in trial 2; one went against what the hidden tests expected (order
    inside a group). Hence rule 4.
+5. With rule 4 and no pilot questions (trial 3), the master asked once and lost 4 open points compared with F, on
+   choices about the interface and the format. Hence the interface check (section 5).
+6. With the interface check (trial 4) the score came back to F's level, 11/12, with questions asked during the
+   work instead of before it. It took 33 minutes against 13: the questions themselves cost little, the extra time
+   was pi's (149 turns against 42). A choice marked as settled by a source must quote a passage that decides it.
 
 Sources: `quality/relnote/` in this repository (task, hidden tests, expected answers), scores from
 `node quality/score.mjs`; trial reports on the owner's machine (`F:\claude\ap2-prova19\`, `F:\claude\relnote\`).
