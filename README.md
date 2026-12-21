@@ -5,7 +5,7 @@
 A [pi](https://github.com/badlogic/pi-mono) extension that makes pi work well with
 [Inkwell](https://github.com/fullo/inkwell), a local inference engine with a prefix cache.
 
-**Made for Inkwell 0.7**; the numbers on this page come from Inkwell 0.7.4. Older servers still work: Inkpen reads the speeds
+**Made for Inkwell 0.7 and later** (checked with 0.9); the numbers on this page come from Inkwell 0.7.4. Older servers still work: Inkpen reads the speeds
 from each server's own profile, and `/inkpen` shows what the loaded engine got only with Inkwell 0.7 or later.
 
 The goal: work on material far larger than what fits comfortably in the context (a million tokens of books, notes

@@ -5,7 +5,7 @@
 Un'estensione per [pi](https://github.com/badlogic/pi-mono) che lo fa lavorare bene con
 [Inkwell](https://github.com/fullo/inkwell), un motore di inferenza locale con cache del prefisso.
 
-**Pensato per Inkwell 0.7**; i numeri di questa pagina vengono da Inkwell 0.7.4. Con i server più vecchi funziona lo stesso:
+**Pensato per Inkwell 0.7 e successivi** (provato con la 0.9); i numeri di questa pagina vengono da Inkwell 0.7.4. Con i server più vecchi funziona lo stesso:
 Inkpen legge le velocità dal profilo di ciascun server, e `/inkpen` mostra che cosa ha ottenuto il motore caricato solo
 con Inkwell 0.7 o successivo.
 
