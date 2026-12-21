@@ -37,7 +37,8 @@ import { ANSWER_NUDGE, DEFAULT_WATCH, LOOP_NUDGE, newStats, RepeatedCalls, stats
 import { fetchPage } from "./fetch.ts";
 import { checkCall, loadSandbox, type Sandbox } from "./sandbox.ts";
 import { homedir } from "node:os";
-import { NO_PROGRESS_BLOCK, NO_PROGRESS_WARN, NoProgressWatch } from "./progress.ts";
+import { classify, NO_PROGRESS_BLOCK, NO_PROGRESS_WARN, NoProgressWatch } from "./progress.ts";
+import { RepoFiles, STALE_BLOCK, STALE_WARN, StaleReads } from "./stale.ts";
 import { feedback, UnreadableCalls, unreadableError } from "./unreadable.ts";
 import { assistantAsOpenAI, BTW_INSTRUCTION, runDelegate } from "./side.ts";
 import { decodeAt, decodeLine, tokensForSpeed } from "./speed.ts";
@@ -813,6 +814,7 @@ export default async function inkpen(pi: ExtensionAPI) {
 	// and tables compress well without being loops)
 	const answerWatch = new ThinkingWatch({ ...watch.opt, repeats: watch.opt.repeats * 2, window: 0 });
 	const calls = new RepeatedCalls(3);
+	const stale = new StaleReads();
 	const loopStats = newStats();
 	let thinkingChars = 0;
 	let stopped = false;
@@ -837,6 +839,7 @@ export default async function inkpen(pi: ExtensionAPI) {
 			stopped = false;
 		} else if (e.message.role === "user") {
 			calls.reset();
+			stale.count = 0; // a new request may ask about the same lines
 		}
 	});
 
@@ -920,7 +923,7 @@ export default async function inkpen(pi: ExtensionAPI) {
 	const progress = new NoProgressWatch();
 	pi.on("tool_call", async (e, ctx) => {
 		if (!LOOP_WATCH) return undefined;
-		const v = progress.push(e.toolName, e.input as Record<string, unknown>);
+		const v = progress.push(e.toolName, e.input as Record<string, unknown>, ctx.cwd);
 		if (v === "warn") loopEvent(ctx, "warn-reads", { reads: progress.reads }, NO_PROGRESS_WARN(progress.reads), "warning");
 		if (v === "block") {
 			loopEvent(ctx, "block-reads", { reads: progress.reads }, NO_PROGRESS_BLOCK(progress.reads), "warning");
@@ -928,6 +931,29 @@ export default async function inkpen(pi: ExtensionAPI) {
 		}
 		return undefined;
 	});
+
+	// --- reads that show nothing new (see src/stale.ts) ---------------------------------------------------
+	const repoFiles = new RepoFiles();
+	pi.on("tool_call", async (e, ctx) => {
+		if (!LOOP_WATCH) return undefined;
+		const input = e.input as Record<string, unknown>;
+		if (stale.blocks(classify(e.toolName, input, ctx.cwd))) {
+			stale.blocked++;
+			loopEvent(ctx, "block-stale", { reads: stale.count }, STALE_BLOCK(stale.count), "warning");
+			return { block: true, reason: STALE_BLOCK(stale.count) };
+		}
+		repoFiles.track(e.toolName, input, ctx.cwd);
+		return undefined;
+	});
+	pi.on("tool_result", async (e, ctx) => {
+		if (!LOOP_WATCH) return undefined;
+		const text = e.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
+		if (stale.result(classify(e.toolName, e.input, ctx.cwd), text, repoFiles.changed()) !== "warn") return undefined;
+		loopEvent(ctx, "warn-stale", { reads: stale.count }, STALE_WARN(stale.count), "warning");
+		// the model must see the warning too: a line after what the read printed (the cached prompt stays as it is)
+		return { content: [...e.content, { type: "text" as const, text: STALE_WARN(stale.count) }] };
+	});
+	pi.on("session_compact", async () => stale.forget());
 
 	pi.on("tool_call", async (e, ctx) => {
 		if (!LOOP_WATCH) return undefined;
@@ -1018,7 +1044,7 @@ export default async function inkpen(pi: ExtensionAPI) {
 		description: "Inkpen: Inkwell status, context and cache (/inkpen loops: thinking-loop counters)",
 		handler: async (args, ctx) => {
 			if (args?.trim() === "loops") {
-				ctx.ui.notify(`${statsReport(loopStats)}${LOOP_WATCH ? "" : "\n  (watch off: INKPEN_LOOP_WATCH=off)"}`, "info");
+				ctx.ui.notify(`${statsReport(loopStats)}\n  reads that showed nothing new: ${stale.count} now, warnings ${stale.warnings}, reads blocked ${stale.blocked}${LOOP_WATCH ? "" : "\n  (watch off: INKPEN_LOOP_WATCH=off)"}`, "info");
 				return;
 			}
 			profile = (await fetchProfile()) ?? profile;
