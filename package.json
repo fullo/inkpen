@@ -22,6 +22,7 @@
     "e2e:loop": "node test/e2e-loop.mjs",
     "e2e:unreadable": "node test/e2e-unreadable.mjs",
     "e2e:sandbox": "node test/e2e-sandbox.mjs",
+    "e2e:stale": "node test/e2e-stale.mjs",
     "e2e:threshold": "node test/e2e-threshold.mjs"
   },
   "dependencies": {

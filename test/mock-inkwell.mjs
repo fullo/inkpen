@@ -82,7 +82,11 @@ createServer((req, res) => {
 			res.write("data: [DONE]\n\n");
 			return res.end();
 		}
-		if (last.role === "user" && u.startsWith("RULE:")) tool("save_rule", { rule: u.slice(5).trim() });
+		// STALE: a script of bash calls, one per line after the mark, whatever the results say
+		const script = u.startsWith("STALE:") ? u.slice(6).trim().split("\n") : [];
+		const done = msgs.slice(msgs.lastIndexOf(lastUser) + 1).filter((m) => m.role === "tool").length;
+		if (done < script.length) tool("bash", { command: script[done] });
+		else if (last.role === "user" && u.startsWith("RULE:")) tool("save_rule", { rule: u.slice(5).trim() });
 		else if (last.role === "user" && u.startsWith("FETCH:")) tool("web_fetch", { url: u.slice(6).trim() });
 		else if (last.role === "user" && u.startsWith("DELEGATE:")) tool("delegate", { task: u.slice(9).trim() });
 		else if (last.role === "user" && u.startsWith("SEARCH:")) tool("corpus_search", { query: u.slice(7).trim() });

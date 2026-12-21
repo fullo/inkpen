@@ -4,17 +4,83 @@
 // little. This watch counts tool calls since the last change (write, edit, or a bash command that is not a plain
 // read) and warns, then blocks reads, so the model has to act or ask.
 
-const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
-// bash commands that only read: every segment starts with one of these programs
-const READ_PROGRAMS = /^(sed\s+-n|grep|rg|cat|head|tail|wc|ls|find|awk|sort|uniq|less|more|nl|cut|tr|diff|git\s+(diff|log|show|status|grep)|echo|printf|pwd|stat|file|type|which)\b/;
+import { homedir, tmpdir } from "node:os";
+import { isInside, normalizePath } from "./sandbox.ts";
+import { parseCommand, type Stage } from "./shell.ts";
 
-export function isReadOnly(tool: string, input: Record<string, unknown>): boolean {
-	if (READ_TOOLS.has(tool)) return true;
-	if (tool !== "bash") return false;
-	const command = String(input.command ?? "");
-	if (/>|\btee\b|-i\b/.test(command.replace(/2>&1|2>\/dev\/null|>\/dev\/null/g, ""))) return false;
-	const segments = command.split(/\|\||&&|;|\||\n/).map((s) => s.trim()).filter(Boolean);
-	return segments.length > 0 && segments.every((s) => READ_PROGRAMS.test(s.replace(/^cd\s+\S+\s*$/, "pwd")));
+const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
+const READ_PROGRAMS = new Set(
+	"sed grep egrep fgrep rg findstr cat head tail wc ls find awk sort uniq less more nl cut tr diff cmp od xxd hexdump echo printf pwd cd stat file type which true false test [".split(" "),
+);
+const GIT_READS = new Set(["diff", "log", "show", "status", "grep", "blame", "ls-files", "rev-parse"]);
+const FILE_CHANGERS = new Set(["rm", "rmdir", "mv", "cp", "ln", "tee", "touch", "mkdir", "truncate", "chmod"]);
+const NOWHERE = /^(\/dev\/(null|stdout|stderr)|nul)$/i;
+
+/**
+ * What a tool call does:
+ *  - read: it only reads;
+ *  - idle: it writes only outside the project, in the temporary folder (cat > /tmp/x, rm /tmp/x);
+ *  - change: it writes files, and nothing else;
+ *  - run: it runs something (tests, node, git commit, any other tool).
+ */
+export type CallKind = "read" | "idle" | "change" | "run";
+const ORDER: CallKind[] = ["read", "idle", "change", "run"];
+const most = (kinds: CallKind[]): CallKind => ORDER[Math.max(0, ...kinds.map((k) => ORDER.indexOf(k)))];
+
+function isTemporary(path: string, cwd: string): boolean {
+	const abs = (p: string) => normalizePath(p, cwd, homedir());
+	const p = abs(path.replace(/^\$\{?(TMPDIR|TEMP|TMP)\}?/, tmpdir()));
+	return !isInside(p, [abs(cwd)]) && isInside(p, ["/tmp", "/var/tmp", "/private/tmp", tmpdir()].map(abs));
+}
+
+function programKind(words: string[], cwd: string): CallKind {
+	const [program, ...args] = words;
+	const writing = (files: string[]): CallKind => {
+		const real = files.filter((f) => !NOWHERE.test(f));
+		return files.length > 0 && real.every((f) => isTemporary(f, cwd)) ? "idle" : "change";
+	};
+	if (FILE_CHANGERS.has(program)) {
+		const files = args.filter((a) => !a.startsWith("-"));
+		return writing(program === "cp" ? files.slice(-1) : files);
+	}
+	if (program === "git") return GIT_READS.has(args[0]) ? "read" : "run";
+	if (!READ_PROGRAMS.has(program)) return args.length === 1 && /^(--version|-v|-V)$/.test(args[0]) ? "read" : "run";
+	if (program === "sed") {
+		if (args.some((a) => /^(-[a-zE]*i|--in-place)/.test(a))) {
+			const files = args.filter((a) => !a.startsWith("-"));
+			return writing(args.some((a) => /^(-e|-f|--expression)/.test(a)) ? files.slice(-1) : files.slice(1));
+		}
+		return args.some((a) => /^(-[a-zE]*n|--quiet|--silent)/.test(a)) ? "read" : "run";
+	}
+	if (program === "find") {
+		if (args.includes("-delete")) return "change";
+		const e = args.findIndex((a) => /^-(exec|execdir|ok|okdir)$/.test(a));
+		return e < 0 ? "read" : programKind(args.slice(e + 1).filter((a) => !/^([;+]|\{\})$/.test(a)), cwd);
+	}
+	if (program === "sort" && args.some((a) => /^(-o|--output)/.test(a))) return "change";
+	if (program === "awk" && args.some((a) => />\s*"|\bsystem\s*\(|\|\s*"/.test(a))) return "run";
+	return "read";
+}
+
+function stageKind(stage: Stage, cwd: string): CallKind {
+	const words = [...stage.words];
+	while (/^\w+=/.test(words[0] ?? "")) words.shift(); // LANG=C grep ...
+	const kinds: CallKind[] = words.length ? [programKind(words, cwd)] : [];
+	for (const f of stage.writes) if (!NOWHERE.test(f)) kinds.push(isTemporary(f, cwd) ? "idle" : "change");
+	return most(kinds);
+}
+
+export function classify(tool: string, input: Record<string, unknown>, cwd = process.cwd()): CallKind {
+	if (READ_TOOLS.has(tool)) return "read";
+	if (tool === "edit" || tool === "write") return "change";
+	if (tool !== "bash") return "run";
+	const { stages, inner } = parseCommand(String(input.command ?? ""));
+	if (!stages.length && !inner.length) return "idle"; // nothing to run
+	return most([...stages.map((s) => stageKind(s, cwd)), ...inner.map((c) => classify("bash", { command: c }, cwd))]);
+}
+
+export function isReadOnly(tool: string, input: Record<string, unknown>, cwd?: string): boolean {
+	return classify(tool, input, cwd) === "read";
 }
 
 export type ProgressVerdict = "none" | "warn" | "block";
@@ -31,9 +97,10 @@ export class NoProgressWatch {
 	}
 
 	/** Call for every tool call; returns what to do with it. */
-	push(tool: string, input: Record<string, unknown>): ProgressVerdict {
-		if (!isReadOnly(tool, input)) {
-			this.reads = 0;
+	push(tool: string, input: Record<string, unknown>, cwd?: string): ProgressVerdict {
+		const kind = classify(tool, input, cwd);
+		if (kind !== "read") {
+			if (kind !== "idle") this.reads = 0; // an empty write in /tmp is not progress
 			return "none";
 		}
 		this.reads++;
