@@ -140,3 +140,12 @@ test("providerModels: pi gets the effective window, Inkpen keeps the real one", 
 	assert.equal(realWindow(profile, "gpt-x"), undefined);
 	assert.equal(modelWindows(undefined).at(-1)?.window, 204800, "no profile: Inkwell's default context");
 });
+
+test("a server of one model (Qwen4, Nano): its own name and context, not Inkling's four", () => {
+	const q4 = { models: { auto: "qwen4-35b-a3b" }, contexts: { qwen4: 32768 } } as Profile;
+	assert.deepEqual(modelWindows(q4), [{ id: "qwen4-35b-a3b", name: "qwen4-35b-a3b (Inkwell)", mode: "auto", window: 32768 }]);
+	assert.equal(realWindow(q4, "qwen4-35b-a3b"), 32768);
+	const nano = { models: { auto: "mistral5-nano" }, contexts: { mistral5: 131072 } } as Profile;
+	assert.equal(providerModels(nano)[0].contextWindow, 131072);
+	assert.equal(realWindow(nano, "inkling-2-mini"), undefined);
+});
