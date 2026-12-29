@@ -2,6 +2,15 @@
 
 The notes of 0.6.0 and earlier are in the [GitHub releases](https://github.com/fullo/inkpen/releases).
 
+## v0.7.1 (2026-12-29)
+
+For Inkwell 0.10.0, which also serves Qwen4-35B-A3B and Mistral 5 Nano.
+
+- **The context of a one-model server:** when the profile lists one model only (`models: {"auto": …}`), Inkpen takes
+  the window from `contexts` of that server (`{"qwen4": 32768}`, `{"mistral5": 131072}`) instead of Inkling's
+  `fast`/`precise`/`ultra_fast` fields, which those servers do not have. Before, Qwen4 and the Nano were shown with
+  Inkling's 204.8K and compaction started too late. Inkling servers are unchanged (test in `test/threshold.test.ts`).
+
 ## v0.7.0 (2026-12-22)
 
 - **Reads that show nothing new (#18):** a read counts when at least 80% of the lines it prints were already shown in
