@@ -19,7 +19,8 @@ export interface Profile {
 	current_mode?: Mode | null;
 	cached_tokens?: number;
 	kv?: string;
-	contexts?: Partial<Record<Mode, number | null>>;
+	/** Inkling: one entry per mode; a server of one other model (Qwen4, Mistral 5 Nano): one entry for it */
+	contexts?: Partial<Record<Mode, number | null>> & Record<string, number | null | undefined>;
 	models?: Partial<Record<"auto" | Mode, string>>;
 	measured?: Partial<Record<"fast" | "precise" | "ultra_fast", { runs?: Run[] }>> | null;
 	/** Inkwell 0.4+: the state before the last message of each prompt is kept, so side requests do not evict the conversation. */
@@ -115,6 +116,13 @@ const DEFAULT_CTX = 204800;
 /** Ids of the four models and the context Inkwell really has for each (the automatic one: the longest). */
 export function modelWindows(p: Profile | undefined): { id: string; name: string; mode: Mode | "auto"; window: number }[] {
 	const ctx = p?.contexts ?? {};
+	// A server of one model that is not Inkling (Qwen4, Mistral 5 Nano) names only "auto" and gives its context
+	// under the model's own key ("qwen4", "mistral5"): one model, with that context, not Inkling's four.
+	const single = p?.models && Object.keys(p.models).length === 1 && p.models.auto;
+	if (single) {
+		const sizes = Object.values(ctx).filter((v): v is number => typeof v === "number" && v > 0);
+		return [{ id: single, name: `${single} (Inkwell)`, mode: "auto", window: sizes.length ? Math.max(...sizes) : DEFAULT_CTX }];
+	}
 	const longest = Math.max(ctx.fast ?? 0, ctx.precise ?? 0, ctx.ultra_fast ?? 0) || DEFAULT_CTX;
 	const names = p?.models ?? {};
 	const out: { id: string; name: string; mode: Mode | "auto"; window: number }[] = [];
